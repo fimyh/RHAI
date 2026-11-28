@@ -1,0 +1,2 @@
+# Preserve files byte-for-byte: autocrlf would rewrite LF files and could corrupt the sample PDF.
+* -text

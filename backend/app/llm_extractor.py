@@ -1,0 +1,112 @@
+"""LLM-backed CV extraction over the OpenAI-compatible chat endpoint.
+
+Ollama and OpenRouter speak the same `/chat/completions` JSON shape, so one
+client covers both. No CV text is ever logged.
+"""
+
+import json
+import re
+from functools import cache
+
+import httpx
+
+from app import config
+from app.models import CVProfile
+
+SYSTEM_PROMPT = """You extract structured data from a CV. Reply with one JSON object only.
+Use this JSON schema: {schema}
+Rules: copy values from the CV; never invent a value; use null for unknown strings and [] for
+unknown lists; keep dates and text as written in the CV. Do not add commentary.
+Quality rules for every value: it must be complete and self-contained. Never return a fragment cut
+by the CV layout, a bullet mark, a badge such as "@Certified", a stray closing parenthesis or any
+other punctuation artifact. Merge a value that the CV split across lines or table cells back into
+one value, and keep the result readable.
+Cover every section present in the CV, including French headings, and map it like this:
+- header: full_name, first_name, last_name, phone, email, location and links come from the top of
+  the CV. Use city/country for the split location. date_of_birth must be ISO YYYY-MM-DD and only
+  when the CV shows it. age_at_time_of_resume only when the CV states an age; never calculate it.
+  marital_status only when stated. source_language is always the CV language code ("fr" or "en"),
+  never null.
+- experiences: one entry per job. The company is often on the line above the "title | dates"
+  line; put it in company. Dates like "2019 – 2023" go in start/end, and
+  "present/aujourd'hui/current" means current=true with end=null. Put each bullet in
+  responsibilities, without repeating the company name; also keep a joined description.
+  One complete action per responsibility; merge the lines a single bullet was split into.
+  Use location {city, country} when shown.
+- education: one entry per diploma, with its degree, institution, start and end.
+- certifications: one entry per certification, with name, issuer, date and identifier if shown.
+- languages: one entry per language, with the level as written in the CV.
+- skills: one self-contained skill per entry, never a phrase copied from the CV. Keep the named
+  tools, technologies, methodologies and certifications as written ("ISTQB Foundation", "JIRA",
+  "ServiceNow", "ITSM", "FTTH", "VOIP", "IPTV"). A CV table often splits one skill across two
+  cells: merge it back ("FTTH et les services associés (VOIP" plus "IPTV.)" becomes
+  "Services associés VOIP et IPTV"). Drop layout noise: bullet marks, "@Certified" badges, a level
+  qualifier standing alone ("de premier niveau"), a bare generic verb ("Analyser") and any
+  fragment cut mid-sentence. Do not list the same skill twice.
+"""
+
+
+@cache
+def _system_prompt() -> str:
+    # The schema is static; rebuilding it for every CV adds avoidable latency.
+    schema = json.dumps(CVProfile.model_json_schema(), ensure_ascii=False)
+    return SYSTEM_PROMPT.replace("{schema}", schema)
+
+
+class LLMCVExtractor:
+    prompt_version = config.PROMPT_VERSION
+
+    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
+        self.provider = config.LLM_PROVIDER
+        if self.provider not in {"ollama", "openrouter"}:
+            raise ValueError(f"unsupported LLM_PROVIDER: {self.provider}")
+        self.model = config.LLM_MODEL
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(timeout=config.LLM_TIMEOUT_SECONDS)
+
+    @property
+    def endpoint(self) -> str:
+        base = (config.OLLAMA_URL if self.provider == "ollama" else config.OPENROUTER_URL).rstrip("/")
+        suffix = "/v1/chat/completions" if self.provider == "ollama" else "/chat/completions"
+        return base + suffix
+
+    async def extract(self, markdown: str) -> CVProfile:
+        payload = {
+            "model": self.model,
+            "temperature": config.LLM_TEMPERATURE,
+            "max_tokens": config.LLM_MAX_TOKENS,
+            "messages": [
+                {"role": "system", "content": _system_prompt()},
+                {"role": "user", "content": "CV text:\n" + markdown},
+            ],
+        }
+        headers = {"Content-Type": "application/json"}
+        if self.provider == "openrouter":
+            if config.OPENROUTER_API_KEY:
+                headers["Authorization"] = f"Bearer {config.OPENROUTER_API_KEY}"
+            # OpenRouter's models think before answering; the reasoning tokens eat the
+            # whole budget and the reply comes back empty. We only need the JSON.
+            payload["reasoning"] = {"effort": "none"}
+
+        response = await self._client.post(self.endpoint, json=payload, headers=headers)
+        response.raise_for_status()
+        message = response.json()["choices"][0]["message"]
+        content = message.get("content")
+        if not content:
+            raise RuntimeError(
+                f"model returned no content (finish_reason="
+                f"{response.json()['choices'][0].get('finish_reason')})"
+            )
+        return CVProfile.model_validate(json.loads(_strip_fences(content)))
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+
+def _strip_fences(content: str) -> str:
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()

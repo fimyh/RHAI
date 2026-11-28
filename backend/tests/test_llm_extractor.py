@@ -1,0 +1,124 @@
+import json
+
+import httpx
+import pytest
+
+from app import config
+from app.extraction import FallbackExtractor, LocalMarkdownExtractor, build_extractor
+from app.llm_extractor import LLMCVExtractor
+from app.models import CVProfile
+
+
+def _reply(content: str) -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+
+async def test_llm_extractor_posts_ollama_payload_and_validates(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(config, "LLM_MODEL", "llama3.1")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["payload"] = json.loads(request.content)
+        return _reply('{"email":"jane@example.com","skills":["Python"]}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        extractor = LLMCVExtractor(client=client)
+        profile = await extractor.extract("cv text")
+
+    assert profile.email == "jane@example.com"
+    assert profile.skills == ["Python"]
+    assert seen["url"].endswith("/v1/chat/completions")
+    assert seen["payload"]["model"] == "llama3.1"
+    assert seen["payload"]["messages"][0]["role"] == "system"
+    prompt = seen["payload"]["messages"][0]["content"]
+    assert '"certifications"' in prompt
+    assert "company is often on the line above" in prompt
+    assert "cv text" in seen["payload"]["messages"][1]["content"]
+
+
+async def test_llm_extractor_uses_openrouter_auth(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "openrouter")
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "secret")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["payload"] = json.loads(request.content)
+        return _reply('```json\n{"email":"jane@example.com"}\n```')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        profile = await LLMCVExtractor(client=client).extract("cv text")
+
+    assert profile.email == "jane@example.com"
+    assert seen["url"].endswith("/chat/completions")
+    assert seen["auth"] == "Bearer secret"
+    # Reasoning tokens would eat the whole budget and return no content.
+    assert seen["payload"]["reasoning"] == {"effort": "none"}
+
+
+async def test_llm_extractor_raises_when_the_model_returns_no_content(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"finish_reason": "length", "message": {"content": None}}]}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(RuntimeError, match="no content"):
+            await LLMCVExtractor(client=client).extract("cv text")
+
+
+async def test_llm_extractor_rejects_invalid_json():
+    def handler(_: httpx.Request) -> httpx.Response:
+        return _reply("not json")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(json.JSONDecodeError):
+            await LLMCVExtractor(client=client).extract("cv text")
+
+
+class _FailingExtractor:
+    model = "llm-model"
+    prompt_version = "v2"
+
+    async def extract(self, markdown: str) -> CVProfile:
+        raise RuntimeError("provider down")
+
+
+class _LocalExtractor:
+    model = "local-markdown-v1"
+    prompt_version = "v1"
+
+    async def extract(self, markdown: str) -> CVProfile:
+        return CVProfile(email="local@example.com")
+
+
+async def test_fallback_reports_extractor_actually_used():
+    extractor = FallbackExtractor(_FailingExtractor(), _LocalExtractor())
+
+    profile = await extractor.extract("cv text")
+
+    assert profile.email == "local@example.com"
+    assert extractor.model == "local-markdown-v1"
+    assert extractor.prompt_version == "v1"
+
+
+async def test_build_extractor_respects_llm_toggle(monkeypatch, caplog):
+    monkeypatch.setattr(config, "LLM_ENABLED", False)
+    assert isinstance(build_extractor(), LocalMarkdownExtractor)
+
+    monkeypatch.setattr(config, "LLM_ENABLED", True)
+    monkeypatch.setattr("app.llm_extractor.LLMCVExtractor", lambda: _FailingExtractor())
+    extractor = build_extractor()
+    try:
+        assert isinstance(extractor, FallbackExtractor)
+        with caplog.at_level("WARNING"):
+            await extractor.extract("cv text")
+        assert "provider down" not in caplog.text
+        assert "LLM extraction failed" in caplog.text
+    finally:
+        await extractor.aclose()

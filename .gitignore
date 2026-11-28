@@ -1,0 +1,17 @@
+# Local secrets and generated data
+backend/.env
+backend/or.txt
+backend/data/
+backend/extracted_md/
+backend/worker-debug.log
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/.next/

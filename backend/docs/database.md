@@ -1,0 +1,161 @@
+# Database schema
+
+MongoDB, database name `rhai` (env `MONGO_DB`). Four collections; everything else is embedded.
+
+```mermaid
+erDiagram
+    DOCUMENTS ||--|| CANDIDATES : "extracted into"
+    DOCUMENTS ||--|| CANDIDATE_PROFILES : "rich profile"
+    DOCUMENTS ||--o{ WORKFLOW_LOGS : "logs steps"
+    CANDIDATES ||--o{ EXPERIENCES : embeds
+    CANDIDATE_PROFILES ||--o{ WORK_EXPERIENCE : embeds
+    CANDIDATES ||--o{ EDUCATION : embeds
+    CANDIDATES ||--o{ LANGUAGES : embeds
+    CANDIDATES ||--o{ CERTIFICATIONS : embeds
+
+    DOCUMENTS {
+        ObjectId _id PK
+        string sha256 UK "dedupe key"
+        string original_filename
+        string content_type
+        int size_bytes
+        string storage_ref "local path or GridFS id"
+        string status "queued|converting|converted|needs_ocr|extracting|done|failed"
+        int attempts
+        string error
+        string converter "markitdown|azure_di"
+        string markdown "converted text, null until done"
+        string md_storage_ref "sibling .md copy in data/markdown (batch only)"
+        string md_backup_ref ".md backup in extracted_md (worker/backfill)"
+        object steps "discovered|convert|md_saved|db_stored|md_backup_saved|extract|candidate_saved: {status, at}"
+        date claimed_at "stale-job detection"
+        date created_at
+        date updated_at
+    }
+
+    WORKFLOW_LOGS {
+        ObjectId _id PK
+        ObjectId document_id FK
+        string sha256
+        string pipeline "api|worker|batch|backfill"
+        string step "queued|converting|convert|md_backup_saved|status|extract|candidate_saved|..."
+        string status "done|failed|skipped|updated|converted|needs_ocr|..."
+        date at
+        int duration_ms "ms since previous event, when known"
+        int attempt
+        string error
+        string path
+        string reason
+    }
+
+    CANDIDATES {
+        ObjectId _id PK
+        ObjectId document_id FK,UK
+        string full_name
+        string email
+        string phone
+        string location
+        array links "linkedin, github, portfolio"
+        array skills "string list"
+        string summary
+        array certifications "embedded, see below"
+        string extraction_model
+        string prompt_version
+        date created_at
+        date updated_at
+    }
+
+    CANDIDATE_PROFILES {
+        ObjectId _id PK
+        ObjectId document_id FK,UK
+        string sha256
+        string full_name
+        string first_name
+        string last_name
+        date date_of_birth
+        int age_at_time_of_resume
+        string marital_status
+        object contact "email, phone, location {city, country}"
+        array work_experience "embedded, see below"
+        array skills
+        string summary
+        array links
+        array education
+        array certifications
+        array languages
+        object metadata "source/extracted language, imported_at, schema/model/prompt versions"
+        date created_at
+        date updated_at
+    }
+
+    EXPERIENCES {
+        string company
+        string title
+        string start "YYYY-MM"
+        string end "YYYY-MM or null"
+        bool current
+        string description
+        object location "city, country"
+        array responsibilities
+    }
+
+    WORK_EXPERIENCE {
+        string job_title
+        string company
+        object location "city, country"
+        date start_date
+        date end_date
+        bool is_current
+        array responsibilities
+    }
+
+    EDUCATION {
+        string institution
+        string degree
+        string field
+        string start "YYYY-MM"
+        string end "YYYY-MM or null"
+    }
+
+    LANGUAGES {
+        string language
+        string level "A1..C2 or native, as written in the CV"
+    }
+
+    CERTIFICATIONS {
+        string name
+        string issuer
+        string date "as written in the CV"
+        string identifier "e.g. certification id"
+    }
+```
+
+## Indexes
+
+Created at API startup by `app.db.ensure_indexes()`.
+
+```js
+documents:  { sha256: 1 } unique
+            { status: 1, created_at: 1 }     // worker claim scan
+candidates: { document_id: 1 } unique
+            { email: 1 }                      // not unique: reapplications
+            { skills: 1 }                     // multikey, skill filter
+candidate_profiles: { document_id: 1 } unique
+                    { contact.email: 1 }
+                    { skills: 1 }
+                    { work_experience.company: 1 }
+workflow_logs: { document_id: 1, pipeline: 1, step: 1, at: 1 } unique  // event dedupe
+               { step: 1, status: 1, at: -1 }                         // metrics scans
+```
+
+## Why it is shaped this way
+
+1. **`documents`, `candidates` and `candidate_profiles` are separate.** Conversion succeeds or fails independently of extraction; the worker claims rows by `status`; re-extraction after a prompt change must not touch the file record. `candidates` remains the legacy list/read model; `candidate_profiles` is the richer per-document projection written from the same extraction result (no second LLM call).
+2. **Experiences/education/languages are embedded.** Always read with the candidate, bounded in size (~3-8 entries), never queried alone.
+3. **`markdown` is stored on the document.** Saves re-converting on every prompt iteration and gives an audit trail. The worker/backfill also write an atomic `.md` backup to `extracted_md/<sha256>.md` (`md_backup_ref`); the batch workflow separately writes `data/markdown/<sha256>.md` and reuses stored markdown when that copy is missing, so it never re-converts.
+4. **`steps` records per-step status.** `scripts/process_pdfs.py` writes `discovered`, `convert`, `md_saved` and `db_stored`; the worker writes `md_backup_saved`; the extraction pass (shared with `scripts/extract_candidates.py`) merges in `extract`, `candidate_saved` and `profile_saved`. Each has a timestamp; a failure stores partial status instead of losing it.
+5. **Candidates and profiles come from one LLM extraction with an offline fallback.** After a successful conversion the worker runs the same extraction pass as `scripts/extract_candidates.py` in that pass: `build_extractor()` uses `LLMCVExtractor` when `LLM_ENABLED=true` (Ollama by default, OpenRouter by env), asks for JSON matching `CVProfile.model_json_schema()` — covering contact details, summary, skills, every experience/education/certification/language entry — validates with `CVProfile.model_validate`, and writes the legacy candidate plus `app/profiles.py`'s richer `candidate_profiles` projection. A failed LLM call falls back to `LocalMarkdownExtractor`; `extraction_model` and `prompt_version` record which extractor ran. It never invents a value, so unknown `CVProfile` scalars stay `null`, and it never re-converts the PDF or re-extracts a doc that already has both records. `needs_ocr` documents have no text layer and are left alone (no OCR).
+6. **Re-extraction is an in-place update.** `scripts/extract_candidates.py --force` reads stored markdown for `done` documents and refreshes their candidate and profile with `$set`: `_id`, `document_id` and `created_at` are preserved, and `updated_at` is bumped. A failed refresh leaves the existing records intact and the document `done`; there is no delete/insert path for an existing candidate or profile.
+7. **`workflow_logs` is append-only.** `app/workflow_log.py` mirrors `documents.steps` into one event per step, plus `queued`/`converting` and a final `status` event. Each event carries `pipeline`, `at`, `duration_ms` (since the previous event) and optional `error`/`path`/`reason`, so counts, success rates and step latencies can be queried without touching the queue. Unique `{document_id, pipeline, step, at}` makes replay safe. No CV text is logged.
+
+No `jobs` collection: `status` + `claimed_at` on `documents` is the queue. No `users` collection until auth is specified.
