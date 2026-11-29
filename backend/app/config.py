@@ -40,6 +40,7 @@ UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "data/uploads"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 
 MD_BACKUP_DIR = BACKEND_ROOT / os.getenv("MD_BACKUP_DIR", "extracted_md")
+ARCHIVE_DIR = BACKEND_ROOT / os.getenv("ARCHIVE_DIR", "archive")
 
 LLM_ENABLED = os.getenv("LLM_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower()

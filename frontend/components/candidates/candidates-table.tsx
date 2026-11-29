@@ -1,6 +1,8 @@
 ﻿"use client";
 
 import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   columnVisibilityFeature,
   createColumnHelper,
@@ -12,10 +14,13 @@ import {
   BookmarkCheckIcon,
   BookmarkIcon,
   EyeIcon,
+  FileTextIcon,
   MoreHorizontalIcon,
   PencilIcon,
   RefreshCwIcon,
+  ScalingIcon,
   Trash2Icon,
+  UserStarIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -34,17 +39,15 @@ import { Input } from "@/components/ui/input";
 import {
   Sheet,
   SheetContent,
-  SheetDescription,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { CandidateListItem, CandidateProfile } from "@/lib/candidates";
-import { getCandidateProfile, listCandidates } from "@/lib/documents";
+import { getCandidateProfile, listCandidates, setCandidateFavorite } from "@/lib/documents";
 
 const PAGE_SIZE = 5;
-const FAVORITES_KEY = "rhai:favorite-profiles";
 const COLUMN_WIDTHS: Record<string, string> = {
   full_name: "18%",
   location: "18%",
@@ -96,9 +99,21 @@ function ProfileDetails({ documentId }: { documentId: string }) {
 
   return (
     <SheetContent className="overflow-y-auto">
-      <SheetHeader>
-        <SheetTitle>{profile?.full_name ?? "Candidate profile"}</SheetTitle>
-        <SheetDescription>Normalized view from candidate_profiles</SheetDescription>
+      <SheetHeader className="flex-row items-start justify-between gap-2 space-y-0">
+        <div>
+          <SheetTitle>{profile?.full_name ?? "Candidate profile"}</SheetTitle>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          nativeButton={false}
+          className="-mt-1 mr-8"
+          render={<Link href={`/candidates/${documentId}`} />}
+          aria-label="Open candidate details"
+          title="Open candidate details"
+        >
+          <ScalingIcon />
+        </Button>
       </SheetHeader>
       <div className="flex flex-col gap-5 px-4 pb-6">
         {error ? (
@@ -200,22 +215,27 @@ function ProfileDetails({ documentId }: { documentId: string }) {
   );
 }
 
-function CandidateActions({ documentId }: { documentId: string }) {
+function CandidateActions({ documentId, favorite }: { documentId: string; favorite: boolean }) {
+  const router = useRouter();
   const [open, setOpen] = React.useState(false);
-  const [favorite, setFavorite] = React.useState(false);
+  const [saved, setSaved] = React.useState(favorite);
+  const [pending, setPending] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
-  React.useEffect(() => {
-    const stored = localStorage.getItem(FAVORITES_KEY) ?? "";
-    setFavorite(stored.split(",").includes(documentId));
-  }, [documentId]);
+  React.useEffect(() => setSaved(favorite), [favorite]);
 
-  const toggleFavorite = () => {
-    const stored = localStorage.getItem(FAVORITES_KEY) ?? "";
-    const ids = new Set(stored ? stored.split(",") : []);
-    if (ids.has(documentId)) ids.delete(documentId);
-    else ids.add(documentId);
-    localStorage.setItem(FAVORITES_KEY, [...ids].join(","));
-    setFavorite(ids.has(documentId));
+  const toggleFavorite = async () => {
+    const next = !saved;
+    setPending(true);
+    setError(null);
+    try {
+      await setCandidateFavorite(documentId, next);
+      setSaved(next);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Failed to save favorite");
+    } finally {
+      setPending(false);
+    }
   };
 
   return (
@@ -244,16 +264,21 @@ function CandidateActions({ documentId }: { documentId: string }) {
           >
             <MoreHorizontalIcon />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+          <DropdownMenuContent align="end" className="w-max min-w-max">
             <DropdownMenuGroup>
-              <DropdownMenuItem onClick={() => setOpen(true)}>
-                <EyeIcon />
-                View details
+              <DropdownMenuItem onClick={() => router.push(`/candidates/${documentId}`)}>
+                <FileTextIcon />
+                Open details page
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={toggleFavorite} aria-pressed={favorite}>
-                {favorite ? <BookmarkCheckIcon /> : <BookmarkIcon />}
-                {favorite ? "Remove from favorites" : "Add to favorites"}
+              <DropdownMenuItem
+                onClick={() => void toggleFavorite()}
+                disabled={pending}
+                aria-pressed={saved}
+              >
+                {saved ? <BookmarkCheckIcon /> : <BookmarkIcon />}
+                {saved ? "Remove from favorites" : "Add to favorites"}
               </DropdownMenuItem>
+              {error ? <DropdownMenuItem disabled>{error}</DropdownMenuItem> : null}
               <DropdownMenuItem disabled>
                 <PencilIcon />
                 Edit profile
@@ -275,7 +300,30 @@ function CandidateActions({ documentId }: { documentId: string }) {
 const columns = columnHelper.columns([
   columnHelper.accessor("full_name", {
     header: "Name",
-    cell: (info) => <span className="font-medium">{display(info.getValue())}</span>,
+    cell: ({ row }) => {
+      const name = display(row.original.full_name);
+      return (
+        <span className="inline-flex items-center gap-1">
+          {name === "—" ? (
+            <span className="font-medium">{name}</span>
+          ) : (
+            <Link
+              href={`/candidates/${row.original.document_id}`}
+              className="font-medium underline-offset-4 hover:underline"
+            >
+              {name}
+            </Link>
+          )}
+          {row.original.favorite ? (
+            <UserStarIcon
+              className="size-3.5 shrink-0 text-[#FFC85C]"
+              role="img"
+              aria-label="Favorite candidate"
+            />
+          ) : null}
+        </span>
+      );
+    },
   }),
   columnHelper.accessor("location", {
     header: "Location",
@@ -295,11 +343,16 @@ const columns = columnHelper.columns([
   columnHelper.display({
     id: "profile",
     header: "Actions",
-    cell: ({ row }) => <CandidateActions documentId={row.original.document_id} />,
+    cell: ({ row }) => (
+      <CandidateActions
+        documentId={row.original.document_id}
+        favorite={row.original.favorite ?? false}
+      />
+    ),
   }),
 ]);
 
-export function CandidatesTable() {
+export function CandidatesTable({ favoritesOnly = false }: { favoritesOnly?: boolean }) {
   const [data, setData] = React.useState<CandidateListItem[]>([]);
   const [total, setTotal] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
@@ -321,7 +374,13 @@ export function CandidatesTable() {
       setLoading(true);
       setError(null);
       try {
-        const res = await listCandidates({ q: query, page, pageSize: PAGE_SIZE, signal });
+        const res = await listCandidates({
+          q: query,
+          favorite: favoritesOnly ? true : undefined,
+          page,
+          pageSize: PAGE_SIZE,
+          signal,
+        });
         setData(res.items);
         setTotal(res.total);
       } catch (cause) {
@@ -331,7 +390,7 @@ export function CandidatesTable() {
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [query, page],
+    [query, page, favoritesOnly],
   );
 
   React.useEffect(() => {
@@ -353,10 +412,16 @@ export function CandidatesTable() {
   return (
     <Card className="border-transparent bg-transparent shadow-none ring-0">
       <CardHeader>
-        <CardTitle>Candidates</CardTitle>
+        <CardTitle>{favoritesOnly ? "Favorite candidates" : "Candidates"}</CardTitle>
         <CardDescription>
-          Extracted candidates from <code>candidates</code>; open a profile for the normalized{" "}
-          <code>candidate_profiles</code> view.
+          {favoritesOnly ? (
+            "Candidates marked as favorites in the candidates collection."
+          ) : (
+            <>
+              Extracted candidates from <code>candidates</code>; open a profile for the normalized{" "}
+              <code>candidate_profiles</code> view.
+            </>
+          )}
         </CardDescription>
         <CardAction>
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>

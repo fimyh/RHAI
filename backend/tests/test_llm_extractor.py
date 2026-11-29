@@ -38,6 +38,25 @@ async def test_llm_extractor_posts_ollama_payload_and_validates(monkeypatch):
     assert "cv text" in seen["payload"]["messages"][1]["content"]
 
 
+async def test_llm_extractor_reports_token_usage(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(config, "LLM_MODEL", "llama3.1")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"email":"jane@example.com"}'}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        extractor = LLMCVExtractor(client=client)
+        await extractor.extract("cv text")
+        assert extractor.tokens_used == 15
+
+
 async def test_llm_extractor_uses_openrouter_auth(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "openrouter")
     monkeypatch.setattr(config, "OPENROUTER_API_KEY", "secret")

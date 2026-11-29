@@ -13,6 +13,7 @@ log = logging.getLogger("extraction")
 class CVExtractor(Protocol):
     model: str
     prompt_version: str
+    tokens_used: int
 
     async def extract(self, markdown: str) -> CVProfile: ...
 
@@ -32,6 +33,10 @@ class FallbackExtractor:
     @property
     def prompt_version(self) -> str:
         return self._used.prompt_version
+
+    @property
+    def tokens_used(self) -> int:
+        return getattr(self._used, "tokens_used", 0)
 
     async def extract(self, markdown: str) -> CVProfile:
         try:
@@ -132,6 +137,7 @@ class LocalMarkdownExtractor:
 
     model = "local-markdown-v4"
     prompt_version = "v4"
+    tokens_used = 0
 
     EMAIL = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
     PHONE = re.compile(r"(?<!\d)\(?\+?\d[\d ().-]{6,}\d\)?(?!\d)")

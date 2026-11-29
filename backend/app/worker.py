@@ -50,7 +50,7 @@ async def requeue_stale(db) -> int:
 async def claim_one(db) -> dict | None:
     now = _now()
     claimed = await db.documents.find_one_and_update(
-        {"status": DocumentStatus.queued.value},
+        {"status": DocumentStatus.queued.value, "archived": {"$ne": True}},
         {
             "$set": {
                 "status": DocumentStatus.converting.value,

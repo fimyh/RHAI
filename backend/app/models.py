@@ -82,6 +82,7 @@ class DocumentResponse(BaseModel):
     status: DocumentStatus
     original_filename: str | None = None
     error: str | None = None
+    tokens_used: int = 0
 
 
 class CandidateResponse(BaseModel):
@@ -113,6 +114,7 @@ class CandidateListItem(BaseModel):
     skills: list[str] = Field(default_factory=list)
     experiences: list[Experience] = Field(default_factory=list)
     extraction_model: str | None = None
+    favorite: bool = False
 
 
 class CandidateListResponse(BaseModel):
@@ -120,3 +122,51 @@ class CandidateListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class FavoriteUpdate(BaseModel):
+    favorite: bool
+
+
+class RHFeedbackUpdate(BaseModel):
+    felt_experience: str | None = None
+    rh_judgment: str | None = Field(default=None, max_length=16)
+    rh_rating: int = Field(default=0, ge=0, le=10)
+
+
+# Editable view of candidate_profiles: the shape GET /profile returns.
+class ProfileContactUpdate(BaseModel):
+    email: str | None = None
+    location: Location | None = None
+
+
+class ProfileExperienceUpdate(BaseModel):
+    job_title: str | None = None
+    company: str | None = None
+    location: Location | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    is_current: bool = False
+    responsibilities: list[str] = Field(default_factory=list)
+
+
+class ProfileEducationUpdate(BaseModel):
+    institution: str | None = None
+    degree: str | None = None
+    field: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+
+
+class ProfileUpdate(BaseModel):
+    full_name: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    contact: ProfileContactUpdate = Field(default_factory=ProfileContactUpdate)
+    work_experience: list[ProfileExperienceUpdate] = Field(default_factory=list)
+    skills: list[str] = Field(default_factory=list)
+    summary: str | None = None
+    links: list[str] = Field(default_factory=list)
+    education: list[ProfileEducationUpdate] = Field(default_factory=list)
+    certifications: list[Certification] = Field(default_factory=list)
+    languages: list[Language] = Field(default_factory=list)

@@ -61,6 +61,7 @@ class LLMCVExtractor:
         if self.provider not in {"ollama", "openrouter"}:
             raise ValueError(f"unsupported LLM_PROVIDER: {self.provider}")
         self.model = config.LLM_MODEL
+        self.tokens_used = 0
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=config.LLM_TIMEOUT_SECONDS)
 
@@ -71,6 +72,7 @@ class LLMCVExtractor:
         return base + suffix
 
     async def extract(self, markdown: str) -> CVProfile:
+        self.tokens_used = 0
         payload = {
             "model": self.model,
             "temperature": config.LLM_TEMPERATURE,
@@ -90,12 +92,14 @@ class LLMCVExtractor:
 
         response = await self._client.post(self.endpoint, json=payload, headers=headers)
         response.raise_for_status()
-        message = response.json()["choices"][0]["message"]
-        content = message.get("content")
+        data = response.json()
+        usage = data.get("usage") or {}
+        self.tokens_used = int(usage.get("total_tokens") or 0)
+        choice = data["choices"][0]
+        content = choice["message"].get("content")
         if not content:
             raise RuntimeError(
-                f"model returned no content (finish_reason="
-                f"{response.json()['choices'][0].get('finish_reason')})"
+                f"model returned no content (finish_reason={choice.get('finish_reason')})"
             )
         return CVProfile.model_validate(json.loads(_strip_fences(content)))
 

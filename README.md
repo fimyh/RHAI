@@ -75,9 +75,13 @@ which need the LLM path.
 |---|---|---|
 | `GET` | `/health` | `{"status":"ok"}` |
 | `POST` | `/documents` | `202` with `{id, status, ...}`; `413` above the size cap, `415` if bytes do not start with `%PDF-` |
-| `GET` | `/documents/{id}` | Status and metadata; `404` for an invalid or unknown id |
-| `GET` | `/candidates?q=&page=&page_size=` | Paginated candidate list |
-| `GET` | `/candidates/{document_id}/profile` | Reduced profile: no phone number or date of birth |
+| `GET` | `/documents/{id}` | Status, metadata and `tokens_used`; `404` for an invalid or unknown id |
+| `GET` | `/candidates?q=&favorite=&page=&page_size=` | Paginated candidate list; `favorite=true/false` filters server-side |
+| `GET` | `/candidates/{document_id}/profile` | Reduced profile: no phone number or date of birth; includes RH notes/rating |
+| `PUT` | `/candidates/{document_id}/profile` | Edit the reduced profile; updates `candidates` and `candidate_profiles` in place |
+| `PATCH` | `/candidates/{document_id}/favorite` | Persist `favorite` on `candidates` |
+| `PATCH` | `/candidates/{document_id}/feedback` | Store RH notes and a 0–10 rating on `candidates` |
+| `DELETE` | `/candidates/{document_id}` | Soft remove: archive records and move PDF/markdown files to `archive/` |
 
 Upload validation uses `%PDF-` magic bytes, not filename or content-type. Re-uploading the same PDF
 returns the existing document. In PowerShell use `curl.exe`; bare `curl` is `Invoke-WebRequest`.
@@ -99,6 +103,7 @@ variables taking precedence. Defaults:
 | `UPLOAD_DIR` | `data/uploads` | Local PDF storage |
 | `MAX_UPLOAD_BYTES` | `10485760` (10 MiB) | Upload limit |
 | `MD_BACKUP_DIR` | `extracted_md` | Markdown backup dir, relative to `backend/` |
+| `ARCHIVE_DIR` | `archive` | Where soft-removed PDFs/markdown go, relative to `backend/` |
 | `LLM_ENABLED` | `false` | `true` enables the LLM extractor |
 | `LLM_PROVIDER` | `ollama` | `ollama` or `openrouter` |
 | `LLM_MODEL` | `llama3.1` | Provider model name |
@@ -124,7 +129,7 @@ From `backend/`:
 | `uv add "markitdown[pdf]"` | Add a dependency; quote extras |
 | `uv run uvicorn app.main:app --reload` | API only |
 | `uv run python -m app.worker` | Worker: convert → extract → store |
-| `uv run pytest` | Full suite (61 tests); no Mongo needed |
+| `uv run pytest` | Full suite (70 tests); no Mongo needed |
 | `uv run pytest tests/test_api.py::test_health` | One test |
 | `uv run pytest tests/test_converter.py` | One file (assert on content, not exact whitespace) |
 | `uv run python -m scripts.seed` | 100 dummy candidates/documents; idempotent, needs Mongo |
@@ -188,3 +193,19 @@ Full schema: `backend/docs/database.md`. Never log CV text (PII) to the workflow
 | Empty extraction results | LLM disabled/failed on a table CV; enable `LLM_ENABLED` with a pinned model |
 | Mongo connection errors | Nothing on `27017`; run `start.bat` or check `MONGO_URL` |
 | Worker edits not taking effect | Restart the worker window (no hot reload) |
+
+## Interventions by date
+
+Dates come from git history; the 2026-11-29 entry is the current uncommitted worktree (not a commit).
+
+### 2026-11-29
+
+- Backend: server-side favorites (`favorite` on `candidates` and the `?favorite=` filter), RH feedback (`felt_experience`, `rh_judgment`, `rh_rating`), reduced-profile `PUT`, and soft-archive `DELETE` (`ARCHIVE_DIR`; records kept, PDF/markdown files moved to `archive/`). Archived records are skipped by list, profile, worker and backfill.
+- Backend: LLM `usage.total_tokens` is stored on `documents.tokens_used` and returned by `GET /documents/{id}` (0 for the offline parser).
+- Frontend: favorites moved from localStorage to `PATCH /favorite`, with a `/candidates/favorites` sidebar subpage; new `/candidates/{documentId}` details page with the RH notes/rating dialog and links from the table/Sheet. `Edit profile`/`Delete profile` remain disabled UI placeholders.
+- Upload page restores the last document id from localStorage and displays token usage. Tests, docs and `AGENTS.md` were updated alongside the API changes, including this log.
+
+### 2026-11-28
+
+- `b56584b` Initial comment (full app scaffold): FastAPI upload/worker/extraction stack, MongoDB collections/scripts/tests, Next.js upload and candidate UI, root launcher and docs.
+- `f1a6efe` Dark mode: settings toggle persisted in localStorage and applied to the document theme.

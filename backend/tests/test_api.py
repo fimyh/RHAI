@@ -26,6 +26,8 @@ def db(monkeypatch):
 async def client(db, tmp_path, monkeypatch):
     # ASGITransport does not run the lifespan: these tests never touch MongoDB.
     monkeypatch.setattr(config, "UPLOAD_DIR", tmp_path)
+    monkeypatch.setattr(config, "MD_BACKUP_DIR", tmp_path / "extracted_md")
+    monkeypatch.setattr(config, "ARCHIVE_DIR", tmp_path / "archive")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
 
@@ -92,6 +94,14 @@ async def test_get_document_by_id(client):
     response = await client.get(f"/documents/{created['id']}")
     assert response.status_code == 200
     assert response.json() == created
+
+
+async def test_get_document_exposes_tokens_used(client, db):
+    created = (await _upload(client)).json()
+    assert created["tokens_used"] == 0
+    doc = db.documents.docs[0]
+    await db.documents.update_one({"_id": doc["_id"]}, {"$set": {"tokens_used": 17}})
+    assert (await client.get(f"/documents/{created['id']}")).json()["tokens_used"] == 17
 
 
 async def test_get_document_rejects_invalid_and_unknown_ids(client):
@@ -177,3 +187,143 @@ async def test_get_candidate_profile_returns_normalized_view(client, db):
 
     assert (await client.get("/candidates/not-an-id/profile")).status_code == 404
     assert (await client.get("/candidates/000000000000000000000000/profile")).status_code == 404
+
+
+async def test_list_candidates_filters_favorites(client, db):
+    await db.candidates.insert_one({"document_id": "1", "full_name": "Jane", "favorite": True, "experiences": []})
+    await db.candidates.insert_one({"document_id": "2", "full_name": "Bob", "favorite": False, "experiences": []})
+    await db.candidates.insert_one({"document_id": "3", "full_name": "Unknown", "experiences": []})
+
+    body = (await client.get("/candidates?favorite=true")).json()
+    assert body["total"] == 1
+    assert body["items"][0]["full_name"] == "Jane"
+    assert (await client.get("/candidates?favorite=false")).json()["total"] == 1
+
+
+async def test_favorite_persists_and_is_listed(client, db):
+    oid = ObjectId()
+    await db.candidates.insert_one({"document_id": oid, "full_name": "Jane Doe", "experiences": []})
+
+    response = await client.patch(f"/candidates/{oid}/favorite", json={"favorite": True})
+
+    assert response.status_code == 200
+    assert response.json() == {"document_id": str(oid), "favorite": True}
+    assert db.candidates.docs[0]["favorite"] is True
+    body = (await client.get("/candidates")).json()
+    assert body["items"][0]["favorite"] is True
+
+
+async def test_rh_feedback_persists_on_candidate_and_is_served(client, db):
+    oid = ObjectId()
+    await db.candidates.insert_one({"document_id": oid, "full_name": "Jane Doe", "experiences": []})
+    await db.candidate_profiles.insert_one({"document_id": oid, "full_name": "Jane Doe"})
+
+    response = await client.patch(
+        f"/candidates/{oid}/feedback",
+        json={"felt_experience": "Good team fit", "rh_judgment": "Hire", "rh_rating": 8},
+    )
+
+    assert response.status_code == 200
+    assert db.candidates.docs[0]["felt_experience"] == "Good team fit"
+    assert db.candidates.docs[0]["rh_rating"] == 8
+    assert "felt_experience" not in db.candidate_profiles.docs[0]
+    body = (await client.get(f"/candidates/{oid}/profile")).json()
+    assert body["felt_experience"] == "Good team fit"
+    assert body["rh_judgment"] == "Hire"
+    assert body["rh_rating"] == 8
+
+    assert (await client.patch(f"/candidates/{oid}/feedback", json={"rh_rating": 11})).status_code == 422
+    assert (await client.patch(f"/candidates/{oid}/feedback", json={"rh_judgment": "x" * 17})).status_code == 422
+    other = ObjectId()
+    assert (await client.patch(f"/candidates/{other}/feedback", json={"rh_rating": 5})).status_code == 404
+
+
+async def test_update_profile_edits_both_collections(client, db):
+    oid = ObjectId()
+    await db.candidates.insert_one(
+        {
+            "document_id": oid,
+            "full_name": "Jane Doe",
+            "email": "old@example.com",
+            "phone": "secret",
+            "date_of_birth": "1990-01-02",
+            "skills": ["Old"],
+            "experiences": [],
+            "extraction_model": "fake-model",
+            "prompt_version": "fake-v1",
+        }
+    )
+    await db.candidate_profiles.insert_one(
+        {
+            "document_id": oid,
+            "full_name": "Jane Doe",
+            "contact": {"email": "old@example.com", "phone": "secret"},
+            "work_experience": [],
+            "skills": ["Old"],
+            "metadata": {"extraction_model": "fake-model", "prompt_version": "fake-v1"},
+        }
+    )
+
+    response = await client.put(
+        f"/candidates/{oid}/profile",
+        json={
+            "full_name": "Jane Roe",
+            "contact": {"email": "new@example.com", "location": {"city": "Paris", "country": "France"}},
+            "work_experience": [
+                {
+                    "job_title": "Engineer",
+                    "company": "Acme",
+                    "start_date": "2020-01-01T00:00:00Z",
+                    "is_current": True,
+                    "responsibilities": ["Built APIs"],
+                }
+            ],
+            "skills": ["Python"],
+            "summary": "New summary",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["full_name"] == "Jane Roe"
+    assert body["contact"] == {
+        "email": "new@example.com",
+        "location": {"city": "Paris", "country": "France"},
+    }
+    assert body["work_experience"][0]["job_title"] == "Engineer"
+    candidate = db.candidates.docs[0]
+    assert candidate["email"] == "new@example.com"
+    assert candidate["skills"] == ["Python"]
+    assert candidate["experiences"][0]["title"] == "Engineer"
+    assert candidate["phone"] == "secret"
+    assert candidate["extraction_model"] == "fake-model"
+    profile = db.candidate_profiles.docs[0]
+    assert profile["contact"]["phone"] == "secret"
+    assert profile["metadata"]["extraction_model"] == "fake-model"
+
+
+async def test_archive_candidate_moves_files_and_hides_records(client, db, tmp_path):
+    created = (await _upload(client)).json()
+    doc_id = created["id"]
+    oid = ObjectId(doc_id)
+    sha = db.documents.docs[0]["sha256"]
+    md_dir = Path(config.MD_BACKUP_DIR)
+    md_dir.mkdir(parents=True, exist_ok=True)
+    md = md_dir / f"{sha}.md"
+    md.write_text("cv text", encoding="utf-8")
+    await db.documents.update_one({"_id": oid}, {"$set": {"md_backup_ref": str(md)}})
+    await db.candidates.insert_one({"document_id": oid, "full_name": "Jane Doe", "experiences": []})
+    await db.candidate_profiles.insert_one({"document_id": oid, "full_name": "Jane Doe"})
+
+    response = await client.delete(f"/candidates/{doc_id}")
+
+    assert response.status_code == 200
+    assert response.json() == {"document_id": doc_id, "archived": True}
+    assert (Path(config.ARCHIVE_DIR) / f"{sha}.pdf").read_bytes() == PDF
+    assert (Path(config.ARCHIVE_DIR) / f"{sha}.md").read_text(encoding="utf-8") == "cv text"
+    assert not md.exists()
+    assert db.candidates.docs[0]["archived"] is True
+    assert db.candidate_profiles.docs[0]["archived"] is True
+    assert db.documents.docs[0]["archived"] is True
+    assert (await client.get("/candidates")).json()["total"] == 0
+    assert (await client.get(f"/candidates/{doc_id}/profile")).status_code == 404

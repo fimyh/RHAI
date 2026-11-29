@@ -18,6 +18,7 @@ class FakeExtractor:
         self.texts: list[str] = []
         self.model = "fake-model"
         self.prompt_version = "fake-v1"
+        self.tokens_used = 42
 
     async def extract(self, markdown: str) -> CVProfile:
         self.texts.append(markdown)
@@ -85,6 +86,7 @@ async def test_extracts_candidate_and_marks_done(env, capsys):
     assert profile["metadata"]["schema_version"] == "candidate-profile-v1"
     doc = db.documents.docs[0]
     assert doc["status"] == DocumentStatus.done
+    assert doc["tokens_used"] == 42
     assert doc["markdown"] == MARKDOWN
     assert doc["steps"]["extract"]["status"] == "done"
     assert doc["steps"]["candidate_saved"]["status"] == "done"
@@ -93,6 +95,16 @@ async def test_extracts_candidate_and_marks_done(env, capsys):
     assert doc["steps"]["md_backup_saved"]["status"] == "done"
     assert extractor.texts == [MARKDOWN]
     assert "done: 1 done, 0 skipped, 0 failed" in capsys.readouterr().out
+
+
+async def test_archived_document_is_not_reprocessed(env):
+    db, extractor = env
+    await _insert_doc(db, archived=True)
+
+    await extract_candidates.main()
+
+    assert db.candidates.docs == []
+    assert extractor.texts == []
 
 
 async def test_skips_document_with_existing_candidate(env):

@@ -26,7 +26,7 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 - Env comes from the shell or `backend/.env` (loaded by `app/config.py` with `setdefault`, so shell
   wins); copy `.env.example` to `.env`. `.env` is gitignored. Defaults: `mongodb://localhost:27017`,
   db `rhai`, `data/uploads`, 10 MiB, `LLM_ENABLED=false`, `LLM_PROVIDER=ollama`,
-  `LLM_MODEL=llama3.1`, `MD_BACKUP_DIR=extracted_md`.
+  `LLM_MODEL=llama3.1`, `MD_BACKUP_DIR=extracted_md`, `ARCHIVE_DIR=archive`.
 
 ## Invariants
 
@@ -69,7 +69,9 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   in `FallbackExtractor`, which falls back to the offline parser on any LLM error. Keep the LLM HTTP
   code in `app/llm_extractor.py`; never log CV text or the API key. Unknown `CVProfile` scalars stay
   `None` — never guess a value. Candidates are written with `document_id` unique plus
-  `extraction_model`/`prompt_version` from the extractor actually used.
+  `extraction_model`/`prompt_version` from the extractor actually used. `usage.total_tokens` from the
+  LLM reply is stored on `documents.tokens_used` (0 for the offline parser) and returned by
+  `GET /documents/{id}`.
 - OpenRouter requests send `reasoning: {"effort": "none"}`. Without it its models spend the whole
   token budget thinking and return an empty body, the extractor raises and the offline parser
   silently takes over. `LLM_PROVIDER` must match `LLM_MODEL` (`openrouter/*` vs a local Ollama tag).
@@ -96,11 +98,17 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 
 ## Tests / current state
 
-- `uv run pytest` (61 tests) needs no Mongo: API tests use `ASGITransport` (lifespan skipped) and
+- `uv run pytest` (70 tests) needs no Mongo: API tests use `ASGITransport` (lifespan skipped) and
   worker/API/batch/extraction DB calls are patched to `tests/fakes.py`. Live runs and seed still need Mongo.
 - `tests/test_converter.py` guards the markitdown → pdfminer/pdfium chain; assert on content, not
   exact whitespace.
 - The worker finishes each converted doc (candidate stored, status `done`); `needs_ocr` docs are
-  skipped. `/candidates` lists legacy items (`?q=&page=&page_size=`); `/candidates/{document_id}/profile`
-  serves a reduced `candidate_profiles` view (no phone or date of birth). Schema and indexes:
-  `docs/database.md`.
+  skipped. `/candidates` lists legacy items (`?q=&favorite=&page=&page_size=`); `/candidates/{document_id}/profile`
+  serves a reduced `candidate_profiles` view (no phone or date of birth). `PUT` on that path edits
+  the same reduced shape and updates both collections in place (protected fields keep their stored
+  values); `PATCH /candidates/{document_id}/favorite` persists `favorite` on the candidate;
+  `PATCH /candidates/{document_id}/feedback` stores RH-authored `felt_experience`, `rh_judgment` and
+  `rh_rating` (0–10) on `candidates` only; the profile GET returns them from there.
+  `DELETE /candidates/{document_id}` is a soft remove: `archived`/`archived_at` on all three
+  records, PDF and `.md` copies moved to `archive/`; archived docs are skipped by list/profile,
+  the worker and backfill. Schema and indexes: `docs/database.md`.

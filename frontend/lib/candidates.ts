@@ -18,6 +18,7 @@ export type CandidateListItem = {
   skills: string[];
   experiences: CandidateExperience[];
   extraction_model: string | null;
+  favorite?: boolean;
 };
 
 export type CandidateListResponse = {
@@ -70,6 +71,9 @@ export type CandidateProfile = {
     language: string | null;
     level: string | null;
   }[];
+  felt_experience?: string | null;
+  rh_judgment?: string | null;
+  rh_rating?: number | null;
   metadata: {
     source_language: string | null;
     extracted_language: string | null;

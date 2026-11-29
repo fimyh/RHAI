@@ -25,6 +25,7 @@ def _to_response(doc: dict) -> DocumentResponse:
         status=doc["status"],
         original_filename=doc.get("original_filename"),
         error=doc.get("error"),
+        tokens_used=doc.get("tokens_used", 0),
     )
 
 

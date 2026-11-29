@@ -8,6 +8,7 @@ import {
   SettingsIcon,
   UsersIcon,
   WorkflowIcon,
+  type LucideIcon,
 } from "lucide-react";
 import {
   Sidebar,
@@ -20,11 +21,26 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarRail,
 } from "@/components/ui/sidebar";
 
-const NAV = [
-  { title: "Candidates", href: "/candidates", icon: UsersIcon },
+type NavItem = {
+  title: string;
+  href: string;
+  icon: LucideIcon;
+  children?: { title: string; href: string }[];
+};
+
+const NAV: NavItem[] = [
+  {
+    title: "Candidates",
+    href: "/candidates",
+    icon: UsersIcon,
+    children: [{ title: "Favorites", href: "/candidates/favorites" }],
+  },
   { title: "Documents", href: "/", icon: FileTextIcon },
   { title: "Workflow", href: "/workflow", icon: WorkflowIcon },
   { title: "AI Chat", href: "/ai-chat", icon: BotIcon },
@@ -48,16 +64,30 @@ export function AppSidebar() {
           <SidebarGroupLabel>Workspace</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {NAV.map(({ title, href, icon: Icon }) => (
+              {NAV.map(({ title, href, icon: Icon, children }) => (
                 <SidebarMenuItem key={title}>
                   <SidebarMenuButton
                     render={<Link href={href} />}
-                    isActive={pathname === href}
+                    isActive={pathname === href || pathname.startsWith(`${href}/`)}
                     tooltip={title}
                   >
                     <Icon />
                     <span className="group-data-[collapsible=icon]:hidden">{title}</span>
                   </SidebarMenuButton>
+                  {children?.length ? (
+                    <SidebarMenuSub>
+                      {children.map((child) => (
+                        <SidebarMenuSubItem key={child.href}>
+                          <SidebarMenuSubButton
+                            render={<Link href={child.href} />}
+                            isActive={pathname === child.href}
+                          >
+                            <span>{child.title}</span>
+                          </SidebarMenuSubButton>
+                        </SidebarMenuSubItem>
+                      ))}
+                    </SidebarMenuSub>
+                  ) : null}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>

@@ -40,6 +40,8 @@ def _match_value(actual, expected) -> bool:
             return False
         if "$nin" in expected and actual in expected["$nin"]:
             return False
+        if "$ne" in expected and actual == expected["$ne"]:
+            return False
         return True
     if isinstance(actual, list):
         return expected in actual

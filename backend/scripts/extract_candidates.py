@@ -99,6 +99,7 @@ async def process_one(
         await _finish(db, doc, status, steps, pipeline=pipeline, error=error, **backup_extra)
         return "failed", steps
     steps["extract"] = _step("done")
+    tokens_used = getattr(extractor, "tokens_used", 0)
 
     now = _now()
     fields = {
@@ -160,6 +161,7 @@ async def process_one(
         pipeline=pipeline,
         extraction_model=extractor.model,
         prompt_version=extractor.prompt_version,
+        tokens_used=tokens_used,
         **backup_extra,
     )
     return "done", steps
@@ -170,7 +172,7 @@ async def _run_pass(db, extractor, *, refresh: bool = False) -> None:
     status = DocumentStatus.done if refresh else DocumentStatus.converted
     seen: set = set()
     while True:
-        query: dict = {"status": status.value}
+        query: dict = {"status": status.value, "archived": {"$ne": True}}
         if seen:
             # Refreshed docs stay `done`, so exclude the ones already handled.
             query["_id"] = {"$nin": list(seen)}

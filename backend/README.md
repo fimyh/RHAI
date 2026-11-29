@@ -88,6 +88,7 @@ Copy `.env.example` to `.env` and fill in what you need. `app/config.py` loads `
 | `UPLOAD_DIR` | `data/uploads` | Local PDF storage |
 | `MAX_UPLOAD_BYTES` | `10485760` (10 MiB) | Upload cap |
 | `MD_BACKUP_DIR` | `extracted_md` | `.md` backup dir, relative to `backend/` |
+| `ARCHIVE_DIR` | `archive` | Where soft-removed PDFs and `.md` files are moved, relative to `backend/` |
 | `LLM_ENABLED` | `false` | Set `true` to use the LLM extractor; otherwise the offline parser runs |
 | `LLM_PROVIDER` | `ollama` | `ollama` or `openrouter` |
 | `LLM_MODEL` | `llama3.1` | Model name sent to the provider |
@@ -151,7 +152,12 @@ recorded and the loop continues; each file takes one DB write. No args = one man
 |---|---|---|
 | `GET` | `/health` | `200 {"status":"ok"}` |
 | `POST` | `/documents` | `202` with `{id, status, ...}`; `413` over the size cap, `415` if bytes do not start with `%PDF-` |
-| `GET` | `/documents/{id}` | `200` with status, or `404` for an invalid/unknown ObjectId |
+| `GET` | `/documents/{id}` | `200` with status and `tokens_used` (LLM total tokens, `0` offline), or `404` for an invalid/unknown ObjectId |
+| `GET` | `/candidates?q=&favorite=&page=&page_size=` | Paginated candidate list; `favorite=true/false` filters (excludes archived) |
+| `GET` / `PUT` | `/candidates/{document_id}/profile` | Reduced profile view / edit it in place in both collections |
+| `PATCH` | `/candidates/{document_id}/favorite` | `{favorite: bool}`, persisted on the candidate |
+| `PATCH` | `/candidates/{document_id}/feedback` | `{felt_experience, rh_judgment, rh_rating}` (0–10), RH notes on the candidate |
+| `DELETE` | `/candidates/{document_id}` | Soft remove: tag records `archived`, move PDF + `.md` to `archive/` |
 | `GET` | `/docs`, `/redoc`, `/openapi.json` | FastAPI-generated docs |
 
 Uploads are deduplicated by SHA-256 of the bytes: sending the same PDF again returns the existing
@@ -293,7 +299,7 @@ Open work, roughly in pipeline order:
       add backoff if network steps join the pipeline.
 - [x] **Worker liveness:** stale `converting` docs are requeued at startup and every 60 seconds; no
       manual restart needed.
-- [x] **Tests:** 61 tests cover upload/dedupe/size/status, worker claim/requeue/convert/extract/store,
+- [x] **Tests:** 70 tests cover upload/dedupe/size/status, worker claim/requeue/convert/extract/store,
       the batch PDF→MD workflow, offline extraction and mocked LLM calls/fallback with an in-memory DB.
 - [ ] **CI:** run at least `uv run pytest` on push (no workflows exist yet); add lint/typecheck when
       tooling is chosen.

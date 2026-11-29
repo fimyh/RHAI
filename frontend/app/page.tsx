@@ -3,6 +3,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   AlertCircleIcon,
+  BrainCircuitIcon,
   BrainIcon,
   CircleCheckIcon,
   ClockIcon,
@@ -162,6 +163,20 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const id = localStorage.getItem("rhai:last-document");
+    if (id) {
+      fetch(`/api/documents/${encodeURIComponent(id)}`, { cache: "no-store", signal: controller.signal })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((body) => {
+          if (body && !controller.signal.aborted) setDoc(body as DocumentResponse);
+        })
+        .catch(() => {});
+    }
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     if (!doc) {
       announcedRef.current = null;
       return;
@@ -255,7 +270,9 @@ export default function Home() {
         const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
         throw new Error(payload?.detail ?? `Upload failed (${response.status})`);
       }
-      setDoc((await response.json()) as DocumentResponse);
+      const uploaded = (await response.json()) as DocumentResponse;
+      localStorage.setItem("rhai:last-document", uploaded.id);
+      setDoc(uploaded);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Upload failed");
     } finally {
@@ -417,6 +434,16 @@ export default function Home() {
                 </TraceLine>
               );
             })}
+            {doc?.status === "done" && (
+              <TraceLine status="done">
+                <TraceIcon>
+                  <BrainCircuitIcon />
+                </TraceIcon>
+                <TraceTitle>AI tokens used</TraceTitle>
+                <TraceDescription>{doc.tokens_used} tokens</TraceDescription>
+                <CircleCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+              </TraceLine>
+            )}
             {doc && (doc.status === "needs_ocr" || doc.status === "failed") && (
               <TraceCollapsible defaultOpen>
                 <TraceCollapsibleTrigger>
@@ -464,6 +491,10 @@ export default function Home() {
             <div className="flex justify-between gap-4">
               <span className="text-muted-foreground">Status</span>
               <span className="font-medium">{doc.status}</span>
+            </div>
+            <div className="flex justify-between gap-4">
+              <span className="text-muted-foreground">AI tokens used</span>
+              <span className="font-medium">{doc.tokens_used ?? 0}</span>
             </div>
             {doc.original_filename && (
               <div className="flex justify-between gap-4">

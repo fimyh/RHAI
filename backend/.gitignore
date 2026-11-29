@@ -16,4 +16,5 @@ data/
 .env
 or.txt
 extracted_md/
+archive/
 worker-debug.log

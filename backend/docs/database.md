@@ -27,6 +27,9 @@ erDiagram
         string markdown "converted text, null until done"
         string md_storage_ref "sibling .md copy in data/markdown (batch only)"
         string md_backup_ref ".md backup in extracted_md (worker/backfill)"
+        int tokens_used "usage.total_tokens from the LLM extraction; 0 for the offline parser"
+        bool archived "soft-removed; worker and backfill skip it"
+        date archived_at
         object steps "discovered|convert|md_saved|db_stored|md_backup_saved|extract|candidate_saved: {status, at}"
         date claimed_at "stale-job detection"
         date created_at
@@ -61,6 +64,12 @@ erDiagram
         array certifications "embedded, see below"
         string extraction_model
         string prompt_version
+        bool favorite "persisted by PATCH /candidates/{document_id}/favorite"
+        string felt_experience "RH-authored, PATCH /candidates/{document_id}/feedback"
+        string rh_judgment "RH-authored, PATCH /candidates/{document_id}/feedback"
+        int rh_rating "0-10, PATCH /candidates/{document_id}/feedback"
+        bool archived "soft-removed; hidden from list/profile"
+        date archived_at
         date created_at
         date updated_at
     }
@@ -84,6 +93,8 @@ erDiagram
         array certifications
         array languages
         object metadata "source/extracted language, imported_at, schema/model/prompt versions"
+        bool archived "soft-removed; hidden from list/profile"
+        date archived_at
         date created_at
         date updated_at
     }
@@ -156,6 +167,7 @@ workflow_logs: { document_id: 1, pipeline: 1, step: 1, at: 1 } unique  // event 
 4. **`steps` records per-step status.** `scripts/process_pdfs.py` writes `discovered`, `convert`, `md_saved` and `db_stored`; the worker writes `md_backup_saved`; the extraction pass (shared with `scripts/extract_candidates.py`) merges in `extract`, `candidate_saved` and `profile_saved`. Each has a timestamp; a failure stores partial status instead of losing it.
 5. **Candidates and profiles come from one LLM extraction with an offline fallback.** After a successful conversion the worker runs the same extraction pass as `scripts/extract_candidates.py` in that pass: `build_extractor()` uses `LLMCVExtractor` when `LLM_ENABLED=true` (Ollama by default, OpenRouter by env), asks for JSON matching `CVProfile.model_json_schema()` — covering contact details, summary, skills, every experience/education/certification/language entry — validates with `CVProfile.model_validate`, and writes the legacy candidate plus `app/profiles.py`'s richer `candidate_profiles` projection. A failed LLM call falls back to `LocalMarkdownExtractor`; `extraction_model` and `prompt_version` record which extractor ran. It never invents a value, so unknown `CVProfile` scalars stay `null`, and it never re-converts the PDF or re-extracts a doc that already has both records. `needs_ocr` documents have no text layer and are left alone (no OCR).
 6. **Re-extraction is an in-place update.** `scripts/extract_candidates.py --force` reads stored markdown for `done` documents and refreshes their candidate and profile with `$set`: `_id`, `document_id` and `created_at` are preserved, and `updated_at` is bumped. A failed refresh leaves the existing records intact and the document `done`; there is no delete/insert path for an existing candidate or profile.
-7. **`workflow_logs` is append-only.** `app/workflow_log.py` mirrors `documents.steps` into one event per step, plus `queued`/`converting` and a final `status` event. Each event carries `pipeline`, `at`, `duration_ms` (since the previous event) and optional `error`/`path`/`reason`, so counts, success rates and step latencies can be queried without touching the queue. Unique `{document_id, pipeline, step, at}` makes replay safe. No CV text is logged.
+7. **Delete is a soft remove.** `DELETE /candidates/{document_id}` sets `archived`/`archived_at` on the document, candidate and profile, and moves the raw PDF plus both `.md` copies into `archive/`. No record is dropped. List/profile, worker claims and backfill all skip archived documents so a refresh cannot resurrect them.
+8. **`workflow_logs` is append-only.** `app/workflow_log.py` mirrors `documents.steps` into one event per step, plus `queued`/`converting` and a final `status` event. Each event carries `pipeline`, `at`, `duration_ms` (since the previous event) and optional `error`/`path`/`reason`, so counts, success rates and step latencies can be queried without touching the queue. Unique `{document_id, pipeline, step, at}` makes replay safe. No CV text is logged.
 
 No `jobs` collection: `status` + `claimed_at` on `documents` is the queue. No `users` collection until auth is specified.
