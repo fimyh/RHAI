@@ -1,9 +1,11 @@
 import hashlib
 from datetime import UTC, datetime
+from pathlib import Path
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, HTTPException, UploadFile, status
+from fastapi import APIRouter, HTTPException, Response, UploadFile, status
+from fastapi.responses import FileResponse
 
 from app import config
 from app.db import get_db
@@ -30,7 +32,7 @@ def _to_response(doc: dict) -> DocumentResponse:
 
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED, response_model=DocumentResponse)
-async def upload_document(file: UploadFile) -> DocumentResponse:
+async def upload_document(file: UploadFile, response: Response) -> DocumentResponse:
     data = await file.read(config.MAX_UPLOAD_BYTES + 1)
     if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "file too large")
@@ -42,6 +44,8 @@ async def upload_document(file: UploadFile) -> DocumentResponse:
     db = get_db()
     existing = await db.documents.find_one({"sha256": sha256})
     if existing is not None:
+        # 200 (not 202) tells the client this PDF was already ingested; the UI warns on it.
+        response.status_code = status.HTTP_200_OK
         return _to_response(existing)
 
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -70,6 +74,19 @@ async def upload_document(file: UploadFile) -> DocumentResponse:
     return _to_response(doc)
 
 
+@router.get("", response_model=list[DocumentResponse])
+async def list_documents() -> list[DocumentResponse]:
+    # shortcut: newest 100 only; add pagination if the corpus grows.
+    docs = await (
+        get_db()
+        .documents.find({"archived": {"$ne": True}})
+        .sort("created_at", -1)
+        .limit(100)
+        .to_list(length=100)
+    )
+    return [_to_response(doc) for doc in docs]
+
+
 @router.get("/{document_id}", response_model=DocumentResponse)
 async def get_document(document_id: str) -> DocumentResponse:
     try:
@@ -80,3 +97,19 @@ async def get_document(document_id: str) -> DocumentResponse:
     if doc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
     return _to_response(doc)
+
+
+@router.get("/{document_id}/download")
+async def download_document(document_id: str) -> FileResponse:
+    try:
+        oid = ObjectId(document_id)
+    except (InvalidId, TypeError):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
+    doc = await get_db().documents.find_one({"_id": oid})
+    if doc is None or doc.get("archived"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
+    path = Path(doc.get("storage_ref") or "")
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "PDF file not found")
+    filename = Path(doc.get("original_filename") or "cv.pdf").name
+    return FileResponse(path, filename=filename, media_type="application/pdf")

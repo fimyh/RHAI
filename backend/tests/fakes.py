@@ -34,7 +34,15 @@ def _match_value(actual, expected) -> bool:
             return any(isinstance(v, str) and rx.search(v) for v in actual)
         return isinstance(actual, str) and bool(rx.search(actual))
     if isinstance(expected, dict):
+        if "$all" in expected:
+            return isinstance(actual, list) and all(
+                _match_value(actual, one) for one in expected["$all"]
+            )
         if "$lt" in expected and not (actual is not None and actual < expected["$lt"]):
+            return False
+        if "$lte" in expected and not (actual is not None and actual <= expected["$lte"]):
+            return False
+        if "$gt" in expected and not (actual is not None and actual > expected["$gt"]):
             return False
         if "$gte" in expected and not (actual is not None and actual >= expected["$gte"]):
             return False
@@ -54,6 +62,10 @@ def _matches(doc: dict, query: dict) -> bool:
             if not any(_matches(doc, q) for q in expected):
                 return False
             continue
+        if key == "$and":
+            if not all(_matches(doc, q) for q in expected):
+                return False
+            continue
         if not _match_value(_get(doc, key), expected):
             return False
     return True
@@ -64,22 +76,6 @@ def _apply_update(doc: dict, update: dict) -> None:
         doc[key] = value
     for key, value in update.get("$inc", {}).items():
         doc[key] = doc.get(key, 0) + value
-
-
-class FakeCursor:
-    def __init__(self, docs: list[dict]) -> None:
-        self._docs = docs
-
-    def sort(self, key: str, direction: int):
-        self._docs.sort(
-            key=lambda d: (d.get(key) is None, d.get(key)),
-            reverse=direction == -1,
-        )
-        return self
-
-    async def to_list(self, length: int | None = None) -> list[dict]:
-        docs = self._docs if length is None else self._docs[:length]
-        return [dict(doc) for doc in docs]
 
 
 class FakeCursor:
@@ -134,6 +130,15 @@ class FakeCollection:
         stored.setdefault("_id", ObjectId())
         self.docs.append(stored)
         return FakeResult(inserted_id=stored["_id"])
+
+    async def insert_many(self, docs: list[dict]) -> FakeResult:
+        ids = []
+        for doc in docs:
+            stored = dict(doc)
+            stored.setdefault("_id", ObjectId())
+            self.docs.append(stored)
+            ids.append(stored["_id"])
+        return FakeResult(inserted_ids=ids)
 
     async def find_one_and_update(
         self,

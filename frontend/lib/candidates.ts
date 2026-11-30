@@ -19,6 +19,8 @@ export type CandidateListItem = {
   experiences: CandidateExperience[];
   extraction_model: string | null;
   favorite?: boolean;
+  // The AI score only; the verdict, gaps and flags come from the profile endpoint.
+  quality_score?: number | null;
 };
 
 export type CandidateListResponse = {
@@ -31,6 +33,40 @@ export type CandidateListResponse = {
 export type CandidateProfileLocation = {
   city: string | null;
   country: string | null;
+};
+
+export type CandidateAssessment = {
+  score?: number | null;
+  verdict?: string | null;
+  gaps?: string[];
+  flags?: string[];
+};
+
+// Every criterion GET /candidates accepts. Empty strings and empty lists are dropped, never sent.
+export type CandidateFilters = {
+  name?: string;
+  email?: string;
+  phone?: string;
+  skills?: string[];
+  company?: string;
+  role?: string;
+  school?: string;
+  degree?: string;
+  language?: string;
+  certification?: string;
+  city?: string;
+  country?: string;
+  summary?: string;
+  source_language?: string;
+  extraction_model?: string;
+  judgment?: string;
+  notes?: string;
+  min_rating?: number;
+  max_rating?: number;
+  min_quality?: number;
+  max_quality?: number;
+  imported_from?: string;
+  imported_to?: string;
 };
 
 export type CandidateProfile = {
@@ -74,6 +110,8 @@ export type CandidateProfile = {
   felt_experience?: string | null;
   rh_judgment?: string | null;
   rh_rating?: number | null;
+  // AI read of the document from the extraction call; absent for offline extractions.
+  quality?: CandidateAssessment | null;
   metadata: {
     source_language: string | null;
     extracted_language: string | null;
@@ -83,3 +121,65 @@ export type CandidateProfile = {
     prompt_version: string | null;
   };
 };
+
+export type Completeness = {
+  complete: number;
+  total: number;
+  missing: string[];
+};
+
+// The five fields RH needs to act on a candidate. Education, links and languages are
+// deliberately excluded — many valid CVs omit them, so they must not read as a defect.
+const REQUIRED_INFO = ["full name", "email", "location", "skills", "work experience"] as const;
+
+const filled = (value: string | null | undefined) => Boolean(value?.trim());
+
+function score(present: boolean[]): Completeness {
+  return {
+    complete: present.filter(Boolean).length,
+    total: REQUIRED_INFO.length,
+    missing: REQUIRED_INFO.filter((label, index) => !present[index]),
+  };
+}
+
+export function listCompleteness(item: CandidateListItem): Completeness {
+  return score([
+    filled(item.full_name),
+    filled(item.email),
+    filled(item.location),
+    item.skills.length > 0,
+    item.experiences.some((e) => filled(e.company) || filled(e.title)),
+  ]);
+}
+
+export function profileCompleteness(profile: CandidateProfile): Completeness {
+  const location = profile.contact?.location;
+  return score([
+    filled(profile.full_name),
+    filled(profile.contact?.email),
+    filled(location?.city) || filled(location?.country),
+    profile.skills.length > 0,
+    profile.work_experience.some((e) => filled(e.company) || filled(e.job_title)),
+  ]);
+}
+
+export function completenessSummary(completeness: Completeness): string {
+  return completeness.missing.length
+    ? `Missing: ${completeness.missing.join(", ")}`
+    : "All necessary information extracted";
+}
+
+export function completenessBadgeClass(completeness: Completeness): string {
+  if (completeness.complete === completeness.total) return "bg-green-600 text-white";
+  if (completeness.complete >= Math.ceil(completeness.total / 2)) return "bg-amber-400 text-black";
+  return "bg-red-500 text-white";
+}
+
+// Shared 0-10 scale: RH rating and AI quality score must read the same way everywhere.
+export function scoreBadgeClass(score: number): string {
+  if (score <= 2) return "bg-red-500 text-white";
+  if (score <= 4) return "bg-orange-500 text-white";
+  if (score <= 6) return "bg-amber-400 text-black";
+  if (score <= 8) return "bg-lime-500 text-black";
+  return "bg-green-600 text-white";
+}

@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class DocumentStatus(StrEnum):
@@ -50,6 +50,24 @@ class Certification(BaseModel):
     identifier: str | None = None
 
 
+class QualityAssessment(BaseModel):
+    """The model's own read of the CV as a document, returned by the same extraction call.
+
+    It grades the document, never the person, and the offline parser leaves it ``None``.
+    """
+
+    score: int | None = None
+    verdict: str | None = None
+    gaps: list[str] = Field(default_factory=list)
+    flags: list[str] = Field(default_factory=list)
+
+    @field_validator("score")
+    @classmethod
+    def _keep_score_in_range(cls, value: int | None) -> int | None:
+        # Models overshoot; a 0-10 badge must never render 14.
+        return None if value is None else max(0, min(10, value))
+
+
 class CVProfile(BaseModel):
     """Extraction contract. Every scalar is optional: the model must be able to say "unknown".
 
@@ -75,6 +93,8 @@ class CVProfile(BaseModel):
     education: list[Education] = Field(default_factory=list)
     certifications: list[Certification] = Field(default_factory=list)
     languages: list[Language] = Field(default_factory=list)
+    # Absent, never guessed: the offline parser leaves it None, and so does a model that skips it.
+    quality: QualityAssessment | None = None
 
 
 class DocumentResponse(BaseModel):
@@ -115,6 +135,8 @@ class CandidateListItem(BaseModel):
     experiences: list[Experience] = Field(default_factory=list)
     extraction_model: str | None = None
     favorite: bool = False
+    # The AI score only: the verdict, gaps and flags stay on the profile endpoint.
+    quality_score: int | None = None
 
 
 class CandidateListResponse(BaseModel):

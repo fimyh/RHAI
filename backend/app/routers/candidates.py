@@ -1,6 +1,6 @@
 ﻿import asyncio
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 from bson import ObjectId
@@ -46,28 +46,187 @@ def _to_list_item(doc: dict) -> CandidateListItem:
         experiences=[Experience.model_validate(e) for e in doc.get("experiences", [])],
         extraction_model=doc.get("extraction_model"),
         favorite=doc.get("favorite", False),
+        quality_score=(doc.get("quality") or {}).get("score"),
     )
+
+
+def _rx(value: str) -> re.Pattern[str]:
+    return re.compile(re.escape(value.strip()), re.IGNORECASE)
+
+
+def _filter_query(
+    *,
+    q: str | None,
+    name: str | None,
+    email: str | None,
+    phone: str | None,
+    skills: list[str] | None,
+    company: str | None,
+    role: str | None,
+    school: str | None,
+    degree: str | None,
+    language: str | None,
+    certification: str | None,
+    city: str | None,
+    country: str | None,
+    summary: str | None,
+    source_language: str | None,
+    extraction_model: str | None,
+    judgment: str | None,
+    notes: str | None,
+    min_rating: int | None,
+    max_rating: int | None,
+    min_quality: int | None,
+    max_quality: int | None,
+    imported_from: date | None,
+    imported_to: date | None,
+    favorite: bool | None,
+    archived: bool | None,
+) -> dict:
+    """One AND-ed clause per criterion; every text match is case-insensitive and partial."""
+    clauses: list[dict] = []
+    if q and q.strip():
+        pattern = _rx(q)
+        clauses.append(
+            {
+                "$or": [
+                    {"full_name": pattern},
+                    {"email": pattern},
+                    {"skills": pattern},
+                    {"experiences.title": pattern},
+                    {"experiences.company": pattern},
+                ]
+            }
+        )
+    if name:
+        clauses.append({"full_name": _rx(name)})
+    if email:
+        clauses.append({"email": _rx(email)})
+    if phone:
+        clauses.append({"phone": _rx(phone)})
+    if skills:
+        # Must-have skills: the CV has to match every one of them.
+        clauses.append({"skills": {"$all": [_rx(skill) for skill in skills]}})
+    if company:
+        clauses.append({"experiences.company": _rx(company)})
+    if role:
+        clauses.append({"experiences.title": _rx(role)})
+    if school:
+        clauses.append({"education.institution": _rx(school)})
+    if degree:
+        pattern = _rx(degree)
+        clauses.append({"$or": [{"education.degree": pattern}, {"education.field": pattern}]})
+    if language:
+        clauses.append({"languages.language": _rx(language)})
+    if certification:
+        pattern = _rx(certification)
+        clauses.append(
+            {"$or": [{"certifications.name": pattern}, {"certifications.issuer": pattern}]}
+        )
+    if city:
+        pattern = _rx(city)
+        clauses.append({"$or": [{"city": pattern}, {"location": pattern}]})
+    if country:
+        pattern = _rx(country)
+        clauses.append({"$or": [{"country": pattern}, {"location": pattern}]})
+    if summary:
+        clauses.append({"summary": _rx(summary)})
+    if source_language:
+        clauses.append({"source_language": source_language.strip().lower()})
+    if extraction_model:
+        clauses.append({"extraction_model": _rx(extraction_model)})
+    if judgment:
+        clauses.append({"rh_judgment": _rx(judgment)})
+    if notes:
+        clauses.append({"felt_experience": _rx(notes)})
+    if min_rating is not None:
+        clauses.append({"rh_rating": {"$gte": min_rating}})
+    if max_rating is not None:
+        clauses.append({"rh_rating": {"$lte": max_rating}})
+    if min_quality is not None:
+        clauses.append({"quality.score": {"$gte": min_quality}})
+    if max_quality is not None:
+        clauses.append({"quality.score": {"$lte": max_quality}})
+    if imported_from:
+        clauses.append(
+            {"created_at": {"$gte": datetime.combine(imported_from, time.min, tzinfo=UTC)}}
+        )
+    if imported_to:
+        clauses.append(
+            {
+                "created_at": {
+                    "$lt": datetime.combine(imported_to + timedelta(days=1), time.min, tzinfo=UTC)
+                }
+            }
+        )
+    if favorite is not None:
+        clauses.append({"favorite": favorite})
+
+    query: dict = {"archived": True} if archived else {"archived": {"$ne": True}}
+    if clauses:
+        query["$and"] = clauses
+    return query
 
 
 @router.get("", response_model=CandidateListResponse)
 async def list_candidates(
     q: str | None = Query(default=None),
+    name: str | None = Query(default=None),
+    email: str | None = Query(default=None),
+    phone: str | None = Query(default=None),
+    skills: list[str] | None = Query(default=None),
+    company: str | None = Query(default=None),
+    role: str | None = Query(default=None),
+    school: str | None = Query(default=None),
+    degree: str | None = Query(default=None),
+    language: str | None = Query(default=None),
+    certification: str | None = Query(default=None),
+    city: str | None = Query(default=None),
+    country: str | None = Query(default=None),
+    summary: str | None = Query(default=None),
+    source_language: str | None = Query(default=None),
+    extraction_model: str | None = Query(default=None),
+    judgment: str | None = Query(default=None),
+    notes: str | None = Query(default=None),
+    min_rating: int | None = Query(default=None, ge=0, le=10),
+    max_rating: int | None = Query(default=None, ge=0, le=10),
+    min_quality: int | None = Query(default=None, ge=0, le=10),
+    max_quality: int | None = Query(default=None, ge=0, le=10),
+    imported_from: date | None = Query(default=None),
+    imported_to: date | None = Query(default=None),
     favorite: bool | None = Query(default=None),
+    archived: bool | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=5, ge=1, le=100),
 ) -> CandidateListResponse:
-    query: dict = {"archived": {"$ne": True}}
-    if favorite is not None:
-        query["favorite"] = favorite
-    if q and q.strip():
-        pattern = re.compile(re.escape(q.strip()), re.IGNORECASE)
-        query["$or"] = [
-            {"full_name": pattern},
-            {"email": pattern},
-            {"skills": pattern},
-            {"experiences.title": pattern},
-            {"experiences.company": pattern},
-        ]
+    query = _filter_query(
+        q=q,
+        name=name,
+        email=email,
+        phone=phone,
+        skills=skills,
+        company=company,
+        role=role,
+        school=school,
+        degree=degree,
+        language=language,
+        certification=certification,
+        city=city,
+        country=country,
+        summary=summary,
+        source_language=source_language,
+        extraction_model=extraction_model,
+        judgment=judgment,
+        notes=notes,
+        min_rating=min_rating,
+        max_rating=max_rating,
+        min_quality=min_quality,
+        max_quality=max_quality,
+        imported_from=imported_from,
+        imported_to=imported_to,
+        favorite=favorite,
+        archived=archived,
+    )
     col = get_db().candidates
     total = await col.count_documents(query)
     docs = await (
@@ -114,6 +273,8 @@ async def get_candidate_profile(document_id: str) -> dict:
         "certifications": doc.get("certifications", []),
         "languages": doc.get("languages", []),
         "metadata": doc.get("metadata", {}),
+        # The AI quality read was produced by the same extraction call and lives on candidates.
+        "quality": candidate.get("quality"),
         "felt_experience": candidate.get("felt_experience"),
         "rh_judgment": candidate.get("rh_judgment"),
         "rh_rating": candidate.get("rh_rating"),

@@ -1,4 +1,5 @@
 ﻿import hashlib
+from datetime import UTC, datetime
 from pathlib import Path
 
 from bson import ObjectId
@@ -74,10 +75,12 @@ async def test_upload_queues_document_and_saves_pdf(client, db, tmp_path):
 
 
 async def test_upload_dedupes_by_sha256(client, db, tmp_path):
-    first = (await _upload(client)).json()
-    second = (await _upload(client)).json()
+    first = await _upload(client)
+    second = await _upload(client)
 
-    assert first["id"] == second["id"]
+    assert first.status_code == 202
+    assert second.status_code == 200  # already ingested: the UI warns on this
+    assert first.json()["id"] == second.json()["id"]
     assert len(db.documents.docs) == 1
     assert len(list(tmp_path.iterdir())) == 1
 
@@ -96,12 +99,40 @@ async def test_get_document_by_id(client):
     assert response.json() == created
 
 
+async def test_list_documents_newest_first_and_excludes_archived(client, db):
+    for name, at, archived in [
+        ("old.pdf", datetime(2026, 1, 1, tzinfo=UTC), False),
+        ("new.pdf", datetime(2026, 2, 1, tzinfo=UTC), False),
+        ("gone.pdf", datetime(2026, 3, 1, tzinfo=UTC), True),
+    ]:
+        await db.documents.insert_one(
+            {
+                "status": "done",
+                "original_filename": name,
+                "created_at": at,
+                "archived": archived,
+            }
+        )
+
+    body = (await client.get("/documents")).json()
+    assert [doc["original_filename"] for doc in body] == ["new.pdf", "old.pdf"]
+
+
 async def test_get_document_exposes_tokens_used(client, db):
     created = (await _upload(client)).json()
     assert created["tokens_used"] == 0
     doc = db.documents.docs[0]
     await db.documents.update_one({"_id": doc["_id"]}, {"$set": {"tokens_used": 17}})
     assert (await client.get(f"/documents/{created['id']}")).json()["tokens_used"] == 17
+
+
+async def test_download_document_pdf(client):
+    created = (await _upload(client)).json()
+    response = await client.get(f"/documents/{created['id']}/download")
+    assert response.status_code == 200
+    assert response.content == PDF
+    assert "attachment" in response.headers["content-disposition"]
+    assert "cv.pdf" in response.headers["content-disposition"]
 
 
 async def test_get_document_rejects_invalid_and_unknown_ids(client):
@@ -120,6 +151,7 @@ async def test_list_candidates_returns_paginated_items(client, db):
             "experiences": [{"title": "Backend Developer", "company": "Acme"}],
             "phone": "secret",
             "summary": "sensitive",
+            "quality": {"score": 7, "verdict": "Roles lack dates", "gaps": ["no summary"], "flags": []},
         }
     )
 
@@ -133,6 +165,9 @@ async def test_list_candidates_returns_paginated_items(client, db):
     assert body["items"][0]["skills"] == ["Python", "FastAPI"]
     assert "phone" not in body["items"][0]
     assert "summary" not in body["items"][0]
+    # The list carries the score alone; the verdict text belongs to the profile endpoint.
+    assert body["items"][0]["quality_score"] == 7
+    assert "quality" not in body["items"][0]
 
 
 async def test_list_candidates_filters_query(client, db):
@@ -200,6 +235,75 @@ async def test_list_candidates_filters_favorites(client, db):
     assert (await client.get("/candidates?favorite=false")).json()["total"] == 1
 
 
+async def test_list_candidates_combines_filters(client, db):
+    await db.candidates.insert_many(
+        [
+            {
+                "document_id": "1",
+                "full_name": "Ada Doe",
+                "email": "ada@example.com",
+                "phone": "+212600000000",
+                "city": "Casablanca",
+                "skills": ["Python", "JIRA"],
+                "experiences": [{"title": "QA Engineer", "company": "Acme"}],
+                "education": [{"degree": "Master", "institution": "ENSA"}],
+                "languages": [{"language": "English", "level": "fluent"}],
+                "rh_rating": 8,
+                "favorite": True,
+                "quality": {"score": 8, "verdict": "Roles lack dates"},
+                "created_at": datetime(2026, 3, 1, tzinfo=UTC),
+            },
+            {
+                "document_id": "2",
+                "full_name": "Bob Roe",
+                "email": "bob@example.com",
+                "city": "Paris",
+                "skills": ["Python"],
+                "experiences": [{"title": "Developer", "company": "Other"}],
+                "education": [{"degree": "Licence", "institution": "Sorbonne"}],
+                "languages": [{"language": "French"}],
+                "rh_rating": 3,
+                "source_language": "fr",
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            },
+        ]
+    )
+
+    async def count(**params) -> int:
+        return (await client.get("/candidates", params=params)).json()["total"]
+
+    # Every criterion ANDs, and repeated skills mean "must have all of them".
+    assert await count(skills=["Python", "JIRA"]) == 1
+    assert await count(skills=["Python", "COBOL"]) == 0
+    assert await count(city="casa") == 1
+    assert await count(role="engineer", language="english") == 1
+    assert await count(company="other", min_rating=5) == 0
+    assert await count(max_rating=5) == 1
+    assert await count(degree="licence") == 1
+    assert await count(school="ensA") == 1
+    assert await count(phone="6000") == 1
+    assert await count(imported_from="2026-02-01") == 1
+    assert await count(imported_to="2026-02-01") == 1
+    assert await count(name="ada", favorite=True) == 1
+    assert await count(min_quality=7) == 1
+    assert await count(min_quality=9) == 0
+    assert await count(source_language="FR") == 1
+    assert await count(notes="no notes at all") == 0
+
+
+async def test_list_candidates_filters_archived(client, db):
+    await db.candidates.insert_one({"document_id": "1", "full_name": "Active", "experiences": []})
+    await db.candidates.insert_one(
+        {"document_id": "2", "full_name": "Archived", "archived": True, "experiences": []}
+    )
+
+    assert (await client.get("/candidates")).json()["total"] == 1
+    body = (await client.get("/candidates?archived=true")).json()
+    assert body["total"] == 1
+    assert body["items"][0]["full_name"] == "Archived"
+    assert (await client.get("/candidates?archived=false")).json()["total"] == 1
+
+
 async def test_favorite_persists_and_is_listed(client, db):
     oid = ObjectId()
     await db.candidates.insert_one({"document_id": oid, "full_name": "Jane Doe", "experiences": []})
@@ -251,6 +355,7 @@ async def test_update_profile_edits_both_collections(client, db):
             "experiences": [],
             "extraction_model": "fake-model",
             "prompt_version": "fake-v1",
+            "quality": {"score": 6, "verdict": "Roles lack dates", "gaps": ["no summary"], "flags": []},
         }
     )
     await db.candidate_profiles.insert_one(
@@ -280,6 +385,8 @@ async def test_update_profile_edits_both_collections(client, db):
             ],
             "skills": ["Python"],
             "summary": "New summary",
+            # The UI posts the whole GET shape back, quality included; it must not overwrite the AI read.
+            "quality": {"score": 1, "verdict": "should be ignored"},
         },
     )
 
@@ -297,6 +404,9 @@ async def test_update_profile_edits_both_collections(client, db):
     assert candidate["experiences"][0]["title"] == "Engineer"
     assert candidate["phone"] == "secret"
     assert candidate["extraction_model"] == "fake-model"
+    # The AI read is not part of the editable profile, so an RH edit must leave it intact.
+    assert candidate["quality"]["score"] == 6
+    assert body["quality"]["verdict"] == "Roles lack dates"
     profile = db.candidate_profiles.docs[0]
     assert profile["contact"]["phone"] == "secret"
     assert profile["metadata"]["extraction_model"] == "fake-model"

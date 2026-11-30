@@ -200,7 +200,10 @@ export default function Home() {
     });
 
     if (status === "done") {
-      const timer = setTimeout(() => toast.close(), 2000);
+      const timer = setTimeout(() => {
+        toast.close();
+        resetRun();
+      }, 2000);
       return () => clearTimeout(timer);
     }
   }, [doc?.id, doc?.status]);
@@ -253,6 +256,17 @@ export default function Home() {
     return "pending";
   }
 
+  function resetRun() {
+    // Every step passed OK — clear the chain, the document card and the picked file
+    // so the card is idle and ready for the next CV.
+    setDoc(null);
+    setEvents([]);
+    setError(null);
+    setFile(null);
+    if (inputRef.current) inputRef.current.value = "";
+    localStorage.removeItem("rhai:last-document");
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!file) return;
@@ -271,6 +285,17 @@ export default function Home() {
         throw new Error(payload?.detail ?? `Upload failed (${response.status})`);
       }
       const uploaded = (await response.json()) as DocumentResponse;
+      if (response.status === 200) {
+        // 200 (not 202) means the SHA-256 was already stored; skip the status toast for it.
+        // shortcut: DocumentResponse has no archived flag, so a re-uploaded archived CV just reads
+        // as "already in the corpus" — add the field if RH needs a separate warning.
+        announcedRef.current = `${uploaded.id}:${uploaded.status}`;
+        toast.add({
+          title: "Already uploaded",
+          description: `"${file.name}" is already in the corpus (${uploaded.status}).`,
+          type: "warning",
+        });
+      }
       localStorage.setItem("rhai:last-document", uploaded.id);
       setDoc(uploaded);
     } catch (cause) {
@@ -307,7 +332,7 @@ export default function Home() {
           </CardHeader>
           <CardContent>
             <FieldGroup className="mt-2">
-              <Field data-disabled={busy}>
+              <Field data-disabled={busy} className="gap-4">
                 <Input
                   ref={inputRef}
                   id="file"
@@ -372,7 +397,7 @@ export default function Home() {
               </Field>
             </FieldGroup>
           </CardContent>
-          <CardFooter className="justify-end">
+          <CardFooter className="mt-(--card-spacing) mb-(--card-spacing) justify-end">
             <Button type="submit" disabled={!file || busy}>
               {(uploading || workflowBusy) && <Spinner data-icon="inline-start" />}
               {uploading ? "Uploading…" : workflowBusy ? "Processing…" : "Upload PDF"}

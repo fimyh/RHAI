@@ -7,16 +7,19 @@ import {
   columnVisibilityFeature,
   createColumnHelper,
   flexRender,
+  metaHelper,
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
 import {
+  ArchiveIcon,
   BookmarkCheckIcon,
   BookmarkIcon,
   EyeIcon,
   FileTextIcon,
   MoreHorizontalIcon,
   PencilIcon,
+  PlusIcon,
   RefreshCwIcon,
   ScalingIcon,
   Trash2Icon,
@@ -27,6 +30,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,18 +57,30 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { CandidateListItem, CandidateProfile } from "@/lib/candidates";
-import { getCandidateProfile, listCandidates, setCandidateFavorite } from "@/lib/documents";
+import { Textarea } from "@/components/ui/textarea";
+import type { CandidateFilters, CandidateListItem, CandidateProfile } from "@/lib/candidates";
+import { completenessBadgeClass, completenessSummary, listCompleteness, scoreBadgeClass } from "@/lib/candidates";
+import {
+  deleteCandidate,
+  getCandidateProfile,
+  listCandidates,
+  setCandidateFavorite,
+  updateCandidateProfile,
+} from "@/lib/documents";
 
 const PAGE_SIZE = 5;
 const COLUMN_WIDTHS: Record<string, string> = {
-  full_name: "18%",
-  location: "18%",
-  role: "38%",
-  extraction_model: "14%",
+  full_name: "16%",
+  quality: "11%",
+  location: "16%",
+  role: "33%",
+  extraction_model: "12%",
   profile: "12%",
 };
-const features = tableFeatures({ columnVisibilityFeature });
+const features = tableFeatures({
+  columnVisibilityFeature,
+  tableMeta: metaHelper<{ onChanged: () => void; archivedOnly: boolean }>(),
+});
 
 const columnHelper = createColumnHelper<typeof features, CandidateListItem>();
 
@@ -74,18 +99,57 @@ function place(location: { city: string | null; country: string | null } | null)
   return [location.city, location.country].filter(Boolean).join(", ") || "—";
 }
 
-function ProfileDetails({ documentId }: { documentId: string }) {
+const asLines = (values: string[] | undefined) => (values ?? []).join("\n");
+const fromLines = (value: string) => value.split("\n").map((line) => line.trim()).filter(Boolean);
+const dateInput = (value: string | null | undefined) => value?.slice(0, 10) ?? "";
+
+function TextField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string | null | undefined;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="flex flex-col gap-1 text-sm">
+      <span className="text-muted-foreground text-xs">{label}</span>
+      <Input value={value ?? ""} onChange={(event) => onChange(event.target.value)} />
+    </label>
+  );
+}
+
+function ProfileDetails({
+  documentId,
+  editing,
+  onEditingChange,
+  onSaved,
+}: {
+  documentId: string;
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
+  onSaved: () => void;
+}) {
   const [profile, setProfile] = React.useState<CandidateProfile | null>(null);
+  const [draft, setDraft] = React.useState<CandidateProfile | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [saving, setSaving] = React.useState(false);
+  const [saveError, setSaveError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     const controller = new AbortController();
     setProfile(null);
+    setDraft(null);
     setError(null);
+    setSaveError(null);
     setLoading(true);
     getCandidateProfile(documentId, controller.signal)
-      .then(setProfile)
+      .then((value) => {
+        setProfile(value);
+        setDraft(value);
+      })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
           setError(cause instanceof Error ? cause.message : "Failed to load profile");
@@ -97,23 +161,80 @@ function ProfileDetails({ documentId }: { documentId: string }) {
     return () => controller.abort();
   }, [documentId]);
 
+  const updateDraft = (patch: Partial<CandidateProfile>) =>
+    setDraft((current) => (current ? { ...current, ...patch } : current));
+
+  const setExperience = (
+    index: number,
+    patch: Partial<CandidateProfile["work_experience"][number]>,
+  ) =>
+    setDraft((current) =>
+      current
+        ? {
+            ...current,
+            work_experience: current.work_experience.map((job, i) =>
+              i === index ? { ...job, ...patch } : job,
+            ),
+          }
+        : current,
+    );
+
+  const setEducation = (index: number, patch: Partial<CandidateProfile["education"][number]>) =>
+    setDraft((current) =>
+      current
+        ? {
+            ...current,
+            education: current.education.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)),
+          }
+        : current,
+    );
+
+  const save = async () => {
+    if (!draft) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await updateCandidateProfile(documentId, draft);
+      setProfile(updated);
+      setDraft(updated);
+      onEditingChange(false);
+      onSaved();
+    } catch (cause) {
+      setSaveError(cause instanceof Error ? cause.message : "Failed to save profile");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <SheetContent className="overflow-y-auto">
       <SheetHeader className="flex-row items-start justify-between gap-2 space-y-0">
         <div>
           <SheetTitle>{profile?.full_name ?? "Candidate profile"}</SheetTitle>
         </div>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          nativeButton={false}
-          className="-mt-1 mr-8"
-          render={<Link href={`/candidates/${documentId}`} />}
-          aria-label="Open candidate details"
-          title="Open candidate details"
-        >
-          <ScalingIcon />
-        </Button>
+        <div className="-mt-1 mr-8 flex gap-1">
+          {profile && !editing ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Edit profile"
+              title="Edit profile"
+              onClick={() => onEditingChange(true)}
+            >
+              <PencilIcon />
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            nativeButton={false}
+            render={<Link href={`/candidates/${documentId}`} />}
+            aria-label="Open candidate details"
+            title="Open candidate details"
+          >
+            <ScalingIcon />
+          </Button>
+        </div>
       </SheetHeader>
       <div className="flex flex-col gap-5 px-4 pb-6">
         {error ? (
@@ -123,7 +244,136 @@ function ProfileDetails({ documentId }: { documentId: string }) {
           </Alert>
         ) : null}
         {loading ? <Skeleton className="h-40 w-full" /> : null}
-        {profile ? (
+        {editing && draft ? (
+          <div className="flex flex-col gap-4">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <TextField label="Full name" value={draft.full_name} onChange={(v) => updateDraft({ full_name: v })} />
+              <TextField label="Email" value={draft.contact.email} onChange={(v) => updateDraft({ contact: { ...draft.contact, email: v } })} />
+              <TextField label="First name" value={draft.first_name} onChange={(v) => updateDraft({ first_name: v })} />
+              <TextField label="Last name" value={draft.last_name} onChange={(v) => updateDraft({ last_name: v })} />
+              <TextField
+                label="City"
+                value={draft.contact.location?.city}
+                onChange={(v) => updateDraft({ contact: { ...draft.contact, location: { city: v, country: draft.contact.location?.country ?? null } } })}
+              />
+              <TextField
+                label="Country"
+                value={draft.contact.location?.country}
+                onChange={(v) => updateDraft({ contact: { ...draft.contact, location: { city: draft.contact.location?.city ?? null, country: v } } })}
+              />
+            </div>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-muted-foreground text-xs">Summary</span>
+              <Textarea value={draft.summary ?? ""} onChange={(event) => updateDraft({ summary: event.target.value })} />
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-muted-foreground text-xs">Skills (one per line)</span>
+              <Textarea value={asLines(draft.skills)} onChange={(event) => updateDraft({ skills: fromLines(event.target.value) })} />
+            </label>
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Work experience</h3>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => updateDraft({ work_experience: [...draft.work_experience, { job_title: null, company: null, location: null, start_date: null, end_date: null, is_current: false, responsibilities: [] }] })}
+                >
+                  <PlusIcon data-icon="inline-start" />
+                  Add
+                </Button>
+              </div>
+              {draft.work_experience.map((job, index) => (
+                <div key={index} className="flex flex-col gap-2 rounded-md border p-3">
+                  <div className="flex justify-end">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Remove experience ${index + 1}`}
+                      onClick={() => updateDraft({ work_experience: draft.work_experience.filter((_, i) => i !== index) })}
+                    >
+                      <Trash2Icon />
+                    </Button>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <TextField label="Title" value={job.job_title} onChange={(v) => setExperience(index, { job_title: v })} />
+                    <TextField label="Company" value={job.company} onChange={(v) => setExperience(index, { company: v })} />
+                    <TextField label="City" value={job.location?.city} onChange={(v) => setExperience(index, { location: { city: v, country: job.location?.country ?? null } })} />
+                    <TextField label="Country" value={job.location?.country} onChange={(v) => setExperience(index, { location: { city: job.location?.city ?? null, country: v } })} />
+                    <label className="flex flex-col gap-1 text-sm">
+                      <span className="text-muted-foreground text-xs">Start</span>
+                      <Input type="date" value={dateInput(job.start_date)} onChange={(event) => setExperience(index, { start_date: event.target.value })} />
+                    </label>
+                    <label className="flex flex-col gap-1 text-sm">
+                      <span className="text-muted-foreground text-xs">End</span>
+                      <Input type="date" value={dateInput(job.end_date)} onChange={(event) => setExperience(index, { end_date: event.target.value })} />
+                    </label>
+                  </div>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={job.is_current}
+                      onCheckedChange={(checked) => setExperience(index, { is_current: checked === true })}
+                    />
+                    Current position
+                  </label>
+                  <label className="flex flex-col gap-1 text-sm">
+                    <span className="text-muted-foreground text-xs">Responsibilities (one per line)</span>
+                    <Textarea value={asLines(job.responsibilities)} onChange={(event) => setExperience(index, { responsibilities: fromLines(event.target.value) })} />
+                  </label>
+                </div>
+              ))}
+            </section>
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Education</h3>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => updateDraft({ education: [...draft.education, { institution: null, degree: null, field: null, start_date: null, end_date: null }] })}
+                >
+                  <PlusIcon data-icon="inline-start" />
+                  Add
+                </Button>
+              </div>
+              {draft.education.map((entry, index) => (
+                <div key={index} className="flex flex-col gap-2 rounded-md border p-3">
+                  <div className="flex justify-end">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Remove education ${index + 1}`}
+                      onClick={() => updateDraft({ education: draft.education.filter((_, i) => i !== index) })}
+                    >
+                      <Trash2Icon />
+                    </Button>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <TextField label="Institution" value={entry.institution} onChange={(v) => setEducation(index, { institution: v })} />
+                    <TextField label="Degree" value={entry.degree} onChange={(v) => setEducation(index, { degree: v })} />
+                    <TextField label="Field" value={entry.field} onChange={(v) => setEducation(index, { field: v })} />
+                    <label className="flex flex-col gap-1 text-sm">
+                      <span className="text-muted-foreground text-xs">Start</span>
+                      <Input type="date" value={dateInput(entry.start_date)} onChange={(event) => setEducation(index, { start_date: event.target.value })} />
+                    </label>
+                    <label className="flex flex-col gap-1 text-sm">
+                      <span className="text-muted-foreground text-xs">End</span>
+                      <Input type="date" value={dateInput(entry.end_date)} onChange={(event) => setEducation(index, { end_date: event.target.value })} />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </section>
+            {saveError ? <p className="text-sm text-destructive">{saveError}</p> : null}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => { setDraft(profile); setSaveError(null); onEditingChange(false); }} disabled={saving}>
+                Cancel
+              </Button>
+              <Button onClick={() => void save()} disabled={saving}>
+                {saving ? "Saving…" : "Save profile"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {profile && !editing ? (
           <>
             <section className="flex flex-col gap-1">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Contact</h3>
@@ -215,12 +465,24 @@ function ProfileDetails({ documentId }: { documentId: string }) {
   );
 }
 
-function CandidateActions({ documentId, favorite }: { documentId: string; favorite: boolean }) {
+function CandidateActions({
+  documentId,
+  favorite,
+  onChanged,
+}: {
+  documentId: string;
+  favorite: boolean;
+  onChanged: () => void;
+}) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
+  const [editing, setEditing] = React.useState(false);
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [saved, setSaved] = React.useState(favorite);
   const [pending, setPending] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
   React.useEffect(() => setSaved(favorite), [favorite]);
 
@@ -238,73 +500,134 @@ function CandidateActions({ documentId, favorite }: { documentId: string; favori
     }
   };
 
+  const remove = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteCandidate(documentId);
+      setConfirmOpen(false);
+      setOpen(false);
+      onChanged();
+    } catch (cause) {
+      setDeleteError(cause instanceof Error ? cause.message : "Failed to delete candidate");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
-      <ButtonGroup aria-label="Candidate actions">
-        <Button
-          variant="outline"
-          size="icon-sm"
-          className="cursor-pointer"
-          aria-label="View details"
-          title="View details"
-          onClick={() => setOpen(true)}
-        >
-          <EyeIcon />
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="outline"
-                size="icon-sm"
-                className="cursor-pointer"
-                aria-label="More actions"
-              />
-            }
+    <>
+      <Sheet
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) setEditing(false);
+        }}
+      >
+        <ButtonGroup aria-label="Candidate actions">
+          <Button
+            variant="outline"
+            size="icon-sm"
+            className="cursor-pointer"
+            aria-label="View details"
+            title="View details"
+            onClick={() => {
+              setEditing(false);
+              setOpen(true);
+            }}
           >
-            <MoreHorizontalIcon />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-max min-w-max">
-            <DropdownMenuGroup>
-              <DropdownMenuItem onClick={() => router.push(`/candidates/${documentId}`)}>
-                <FileTextIcon />
-                Open details page
-              </DropdownMenuItem>
+            <EyeIcon />
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  className="cursor-pointer"
+                  aria-label="More actions"
+                />
+              }
+            >
+              <MoreHorizontalIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-max min-w-max">
+              <DropdownMenuGroup>
+                <DropdownMenuItem onClick={() => router.push(`/candidates/${documentId}`)}>
+                  <FileTextIcon />
+                  Open details page
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => void toggleFavorite()}
+                  disabled={pending}
+                  aria-pressed={saved}
+                >
+                  {saved ? <BookmarkCheckIcon /> : <BookmarkIcon />}
+                  {saved ? "Remove from favorites" : "Add to favorites"}
+                </DropdownMenuItem>
+                {error ? <DropdownMenuItem disabled>{error}</DropdownMenuItem> : null}
+                <DropdownMenuItem
+                  onClick={() => {
+                    setEditing(true);
+                    setOpen(true);
+                  }}
+                >
+                  <PencilIcon />
+                  Edit profile
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
               <DropdownMenuItem
-                onClick={() => void toggleFavorite()}
-                disabled={pending}
-                aria-pressed={saved}
+                variant="destructive"
+                onClick={() => {
+                  setOpen(false);
+                  setDeleteError(null);
+                  setConfirmOpen(true);
+                }}
               >
-                {saved ? <BookmarkCheckIcon /> : <BookmarkIcon />}
-                {saved ? "Remove from favorites" : "Add to favorites"}
+                <Trash2Icon />
+                Delete profile
               </DropdownMenuItem>
-              {error ? <DropdownMenuItem disabled>{error}</DropdownMenuItem> : null}
-              <DropdownMenuItem disabled>
-                <PencilIcon />
-                Edit profile
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" disabled>
-              <Trash2Icon />
-              Delete profile
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </ButtonGroup>
-      <ProfileDetails documentId={documentId} />
-    </Sheet>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </ButtonGroup>
+        <ProfileDetails
+          documentId={documentId}
+          editing={editing}
+          onEditingChange={setEditing}
+          onSaved={onChanged}
+        />
+      </Sheet>
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete candidate?</DialogTitle>
+            <DialogDescription>
+              The candidate will be archived and its PDF and markdown moved to <code>archive/</code>.
+              This cannot be undone from the UI.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteError ? <p className="text-sm text-destructive">{deleteError}</p> : null}
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+            <Button variant="destructive" onClick={() => void remove()} disabled={deleting}>
+              {deleting ? "Deleting…" : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
 const columns = columnHelper.columns([
   columnHelper.accessor("full_name", {
     header: "Name",
-    cell: ({ row }) => {
+    cell: ({ row, table }) => {
       const name = display(row.original.full_name);
       return (
         <span className="inline-flex items-center gap-1">
-          {name === "—" ? (
+          {name === "—" || table.options.meta?.archivedOnly ? (
             <span className="font-medium">{name}</span>
           ) : (
             <Link
@@ -321,6 +644,43 @@ const columns = columnHelper.columns([
               aria-label="Favorite candidate"
             />
           ) : null}
+        </span>
+      );
+    },
+  }),
+  columnHelper.display({
+    id: "quality",
+    header: "Quality",
+    enableHiding: false,
+    cell: ({ row }) => {
+      const completeness = listCompleteness(row.original);
+      const score = row.original.quality_score;
+      return (
+        <span className="inline-flex items-center gap-1">
+          <Badge
+            variant="outline"
+            className={completenessBadgeClass(completeness)}
+            title={completenessSummary(completeness)}
+          >
+            {completeness.complete}/{completeness.total}
+          </Badge>
+          {score == null ? (
+            <Badge
+              variant="outline"
+              className="text-muted-foreground"
+              title="No AI assessment — extracted offline or before the cv-json-v5 prompt"
+            >
+              AI —
+            </Badge>
+          ) : (
+            <Badge
+              variant="outline"
+              className={scoreBadgeClass(score)}
+              title="AI read of the document, not a judgement of the candidate"
+            >
+              AI {score}/10
+            </Badge>
+          )}
         </span>
       );
     },
@@ -343,16 +703,31 @@ const columns = columnHelper.columns([
   columnHelper.display({
     id: "profile",
     header: "Actions",
-    cell: ({ row }) => (
-      <CandidateActions
-        documentId={row.original.document_id}
-        favorite={row.original.favorite ?? false}
-      />
-    ),
+    cell: ({ row, table }) =>
+      table.options.meta?.archivedOnly ? (
+        <ArchiveIcon className="size-4 text-orange-500" role="img" aria-label="Archived candidate" />
+      ) : (
+        <CandidateActions
+          documentId={row.original.document_id}
+          favorite={row.original.favorite ?? false}
+          onChanged={() => table.options.meta?.onChanged()}
+        />
+      ),
   }),
 ]);
 
-export function CandidatesTable({ favoritesOnly = false }: { favoritesOnly?: boolean }) {
+export function CandidatesTable({
+  favoritesOnly = false,
+  archivedOnly = false,
+  filters,
+  onTotal,
+}: {
+  favoritesOnly?: boolean;
+  archivedOnly?: boolean;
+  filters?: CandidateFilters;
+  // Lets the filter section above show the match count without a second request.
+  onTotal?: (total: number) => void;
+}) {
   const [data, setData] = React.useState<CandidateListItem[]>([]);
   const [total, setTotal] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
@@ -377,12 +752,15 @@ export function CandidatesTable({ favoritesOnly = false }: { favoritesOnly?: boo
         const res = await listCandidates({
           q: query,
           favorite: favoritesOnly ? true : undefined,
+          archived: archivedOnly || undefined,
+          filters,
           page,
           pageSize: PAGE_SIZE,
           signal,
         });
         setData(res.items);
         setTotal(res.total);
+        onTotal?.(res.total);
       } catch (cause) {
         if (signal?.aborted) return;
         setError(cause instanceof Error ? cause.message : "Failed to load candidates");
@@ -390,7 +768,7 @@ export function CandidatesTable({ favoritesOnly = false }: { favoritesOnly?: boo
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [query, page, favoritesOnly],
+    [query, page, favoritesOnly, archivedOnly, filters, onTotal],
   );
 
   React.useEffect(() => {
@@ -404,6 +782,7 @@ export function CandidatesTable({ favoritesOnly = false }: { favoritesOnly?: boo
     data,
     columns,
     getRowId: (row: CandidateListItem) => row.id,
+    meta: { onChanged: () => void load(), archivedOnly },
   });
 
   const rows = table.getRowModel().rows;
@@ -412,9 +791,17 @@ export function CandidatesTable({ favoritesOnly = false }: { favoritesOnly?: boo
   return (
     <Card className="border-transparent bg-transparent shadow-none ring-0">
       <CardHeader>
-        <CardTitle>{favoritesOnly ? "Favorite candidates" : "Candidates"}</CardTitle>
+        <CardTitle>
+          {archivedOnly
+            ? "Archived candidates"
+            : favoritesOnly
+              ? "Favorite candidates"
+              : "Candidates"}
+        </CardTitle>
         <CardDescription>
-          {favoritesOnly ? (
+          {archivedOnly ? (
+            "Soft-removed candidates kept in Mongo; their files are in archive/. Read-only."
+          ) : favoritesOnly ? (
             "Candidates marked as favorites in the candidates collection."
           ) : (
             <>

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { BrainCircuitIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import type { CandidateProfile } from "@/lib/candidates";
+import { completenessBadgeClass, completenessSummary, profileCompleteness, scoreBadgeClass } from "@/lib/candidates";
 import { getCandidateProfile, setCandidateFeedback } from "@/lib/documents";
 
 function display(value: string | null | undefined) {
@@ -29,14 +31,6 @@ function display(value: string | null | undefined) {
 function place(value: { city: string | null; country: string | null } | null | undefined) {
   if (!value) return "—";
   return [value.city, value.country].filter(Boolean).join(", ") || "—";
-}
-
-function ratingBadgeClass(rating: number) {
-  if (rating <= 2) return "bg-red-500 text-white";
-  if (rating <= 4) return "bg-orange-500 text-white";
-  if (rating <= 6) return "bg-amber-400 text-black";
-  if (rating <= 8) return "bg-lime-500 text-black";
-  return "bg-green-600 text-white";
 }
 
 function Block({ title, children }: { title: string; children: React.ReactNode }) {
@@ -109,6 +103,9 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
     return () => controller.abort();
   }, [documentId]);
 
+  const completeness = profile ? profileCompleteness(profile) : null;
+  const assessment = profile?.quality ?? null;
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -117,20 +114,38 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
             <h1 className="text-2xl font-semibold">{profile?.full_name ?? "Candidate details"}</h1>
             {profile ? (
               <>
+                {completeness ? (
+                  <Badge
+                    variant="outline"
+                    className={completenessBadgeClass(completeness)}
+                    title={completenessSummary(completeness)}
+                  >
+                    {completeness.complete}/{completeness.total} info
+                  </Badge>
+                ) : null}
+                {assessment?.score != null ? (
+                  <Badge variant="outline" className={scoreBadgeClass(assessment.score)}>
+                    <BrainCircuitIcon />
+                    AI {assessment.score}/10
+                  </Badge>
+                ) : null}
                 <Badge variant="secondary" className="h-auto max-w-full whitespace-normal">
                   {display(profile.rh_judgment)}
                 </Badge>
                 {profile.rh_rating == null ? (
                   <Badge variant="outline">No rating</Badge>
                 ) : (
-                  <Badge className={ratingBadgeClass(profile.rh_rating)}>
+                  <Badge className={scoreBadgeClass(profile.rh_rating)}>
                     {profile.rh_rating} / 10
                   </Badge>
                 )}
               </>
             ) : null}
           </div>
-          <p className="text-muted-foreground text-sm">Normalized view from candidate_profiles</p>
+          <p className="text-muted-foreground text-sm">
+            Normalized view from candidate_profiles
+            {completeness ? ` · ${completenessSummary(completeness)}` : ""}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -203,6 +218,53 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
 
       {profile ? (
         <div className="grid gap-4 md:grid-cols-2">
+          <Block title="AI quality assessment">
+            {assessment ? (
+              <div className="flex flex-col gap-2">
+                {assessment.score != null ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className={scoreBadgeClass(assessment.score)}>
+                      {assessment.score}/10
+                    </Badge>
+                    <span className="text-muted-foreground text-xs">
+                      Automatic read of the document, not a judgement of the candidate.
+                    </span>
+                  </div>
+                ) : null}
+                {assessment.verdict ? <p>{assessment.verdict}</p> : null}
+                {assessment.gaps?.length ? (
+                  <div>
+                    <p className="text-muted-foreground text-xs font-semibold uppercase">Gaps</p>
+                    <ul className="list-disc pl-4">
+                      {assessment.gaps.map((gap, index) => (
+                        <li key={`${gap}-${index}`}>{gap}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {assessment.flags?.length ? (
+                  <div>
+                    <p className="text-muted-foreground text-xs font-semibold uppercase">Flags</p>
+                    <ul className="list-disc pl-4">
+                      {assessment.flags.map((flag, index) => (
+                        <li key={`${flag}-${index}`}>{flag}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <p className="text-muted-foreground">
+                Not assessed. This candidate was extracted offline or with an older prompt — re-run
+                with <span className="font-mono text-xs">LLM_ENABLED=true</span> and{" "}
+                <span className="font-mono text-xs">
+                  uv run python -m scripts.extract_candidates --force
+                </span>
+                .
+              </p>
+            )}
+          </Block>
+
           <Block title="Contact">
             <p>{display(profile.contact.email)}</p>
             <p className="text-muted-foreground">{place(profile.contact.location)}</p>

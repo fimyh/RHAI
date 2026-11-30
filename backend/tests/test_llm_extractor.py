@@ -38,6 +38,28 @@ async def test_llm_extractor_posts_ollama_payload_and_validates(monkeypatch):
     assert "cv text" in seen["payload"]["messages"][1]["content"]
 
 
+async def test_llm_extractor_parses_and_clamps_quality(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["prompt"] = json.loads(request.content)["messages"][0]["content"]
+        return _reply(
+            '{"email":"jane@example.com","quality":{"score":14,"verdict":"Roles lack dates",'
+            '"gaps":["no summary"],"flags":["role at Acme has no dates"]}}'
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        profile = await LLMCVExtractor(client=client).extract("cv text")
+
+    assert profile.quality is not None
+    assert profile.quality.score == 10  # a 0-10 badge must never show the model's overshoot
+    assert profile.quality.gaps == ["no summary"]
+    assert "usable this CV is for pre-screening" in seen["prompt"]
+    # A reply without the block stays unknown, never a invented score.
+    assert CVProfile(email="jane@example.com").quality is None
+
+
 async def test_llm_extractor_reports_token_usage(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
     monkeypatch.setattr(config, "LLM_MODEL", "llama3.1")

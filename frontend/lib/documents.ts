@@ -1,4 +1,4 @@
-﻿import type { CandidateListResponse, CandidateProfile } from "./candidates";
+﻿import type { CandidateFilters, CandidateListResponse, CandidateProfile } from "./candidates";
 
 export type DocumentStatus =
   | "queued"
@@ -24,19 +24,53 @@ export function isTerminal(status: DocumentStatus): boolean {
   return TERMINAL.has(status);
 }
 
+export function candidateSearchParams(params: {
+  q?: string;
+  favorite?: boolean;
+  archived?: boolean;
+  page: number;
+  pageSize: number;
+  filters?: CandidateFilters;
+}): URLSearchParams {
+  const search = new URLSearchParams({
+    page: String(params.page),
+    page_size: String(params.pageSize),
+  });
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.favorite !== undefined) search.set("favorite", String(params.favorite));
+  if (params.archived !== undefined) search.set("archived", String(params.archived));
+  for (const [key, value] of Object.entries(params.filters ?? {})) {
+    if (Array.isArray(value)) {
+      // Repeated skills mean "must have all of them" on the backend.
+      for (const item of value) if (item?.trim()) search.append(key, item.trim());
+    } else if (typeof value === "number") {
+      search.set(key, String(value));
+    } else if (typeof value === "string" && value.trim()) {
+      search.set(key, value.trim());
+    }
+  }
+  return search;
+}
+
 export async function listCandidates(params: {
   q?: string;
   favorite?: boolean;
+  archived?: boolean;
   page: number;
   pageSize: number;
+  filters?: CandidateFilters;
   signal?: AbortSignal;
 }): Promise<CandidateListResponse> {
-  const search = new URLSearchParams({ page: String(params.page), page_size: String(params.pageSize) });
-  if (params.q?.trim()) search.set("q", params.q.trim());
-  if (params.favorite !== undefined) search.set("favorite", String(params.favorite));
+  const search = candidateSearchParams(params);
   const response = await fetch(`/api/candidates?${search}`, { cache: "no-store", signal: params.signal });
   if (!response.ok) throw new Error(`Candidates request failed (${response.status})`);
   return (await response.json()) as CandidateListResponse;
+}
+
+export async function listDocuments(signal?: AbortSignal): Promise<DocumentResponse[]> {
+  const response = await fetch("/api/documents", { cache: "no-store", signal });
+  if (!response.ok) throw new Error(`Documents request failed (${response.status})`);
+  return (await response.json()) as DocumentResponse[];
 }
 
 export async function getCandidateProfile(
@@ -83,4 +117,28 @@ export async function setCandidateFeedback(
     },
   );
   if (!response.ok) throw new Error(`Feedback request failed (${response.status})`);
+}
+
+// The GET shape is also the PUT shape; the backend ignores feedback/metadata extras.
+export async function updateCandidateProfile(
+  documentId: string,
+  profile: CandidateProfile,
+): Promise<CandidateProfile> {
+  const response = await fetch(
+    `/api/candidates/${encodeURIComponent(documentId)}/profile`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(profile),
+    },
+  );
+  if (!response.ok) throw new Error(`Profile update failed (${response.status})`);
+  return (await response.json()) as CandidateProfile;
+}
+
+export async function deleteCandidate(documentId: string): Promise<void> {
+  const response = await fetch(`/api/candidates/${encodeURIComponent(documentId)}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) throw new Error(`Delete request failed (${response.status})`);
 }

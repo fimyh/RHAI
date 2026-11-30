@@ -12,7 +12,7 @@ uv sync                               # after pulling; uv only, never pip/requir
 ..\start.bat                          # repo root: mongod (if needed) + worker + API + frontend
 uv run uvicorn app.main:app --reload  # API on :8000
 uv run python -m app.worker           # separate process; nothing converts without it
-uv run pytest                         # full suite (61 tests), no Mongo needed
+uv run pytest                         # full suite, no Mongo needed
 uv run pytest tests/test_converter.py # single file
 uv run python -m scripts.seed         # 100 dummy candidates + documents; idempotent, needs Mongo
 uv run python -m scripts.process_pdfs  # manual one pass; --interval SECONDS repeats until Ctrl+C
@@ -72,6 +72,14 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   `extraction_model`/`prompt_version` from the extractor actually used. `usage.total_tokens` from the
   LLM reply is stored on `documents.tokens_used` (0 for the offline parser) and returned by
   `GET /documents/{id}`.
+- `CVProfile.quality` (`cv-json-v5`) is the model's rubric read of the CV as a document: `score`
+  (int, clamped to 0-10 by a field validator), `verdict`, `gaps[]`, `flags[]`. It rides the same
+  extraction call — never add a second one — reaches `candidates` through `model_dump`, is not
+  projected into `candidate_profiles`, and the profile GET merges it back from `candidates` like the
+  RH feedback fields. `PUT /profile` rebuilds the candidate from `CVProfile.model_validate`, so an RH
+  edit preserves it. The offline parser leaves it `null`, which the UI shows as "Not assessed". The
+  prompt must keep judging the document only: no age, photo, marital status, nationality or other
+  protected characteristic, and no claim of competence, seniority or honesty.
 - OpenRouter requests send `reasoning: {"effort": "none"}`. Without it its models spend the whole
   token budget thinking and return an empty body, the extractor raises and the offline parser
   silently takes over. `LLM_PROVIDER` must match `LLM_MODEL` (`openrouter/*` vs a local Ollama tag).
@@ -86,7 +94,7 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   marks, `@Certified` badges, standalone level qualifiers ("de premier niveau"), one-word action
   verbs ("Analyser") and sentence fragments are dropped, and a value the CV split across table cells
   is merged back. It runs in `process_one`, so `candidates` and `candidate_profiles` stay identical.
-  The LLM prompt (`cv-json-v4`) states the same rules so the model returns clean values directly.
+  The LLM prompt (`cv-json-v5`) states the same rules so the model returns clean values directly.
 - `scripts/extract_candidates.py --force` refreshes every `done` document (it excludes the ids it
   already handled); it does not stop after the first one.
 - The worker does not hot-reload. After changing `app/` or `scripts/`, restart
@@ -98,12 +106,13 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 
 ## Tests / current state
 
-- `uv run pytest` (70 tests) needs no Mongo: API tests use `ASGITransport` (lifespan skipped) and
+- `uv run pytest` needs no Mongo: API tests use `ASGITransport` (lifespan skipped) and
   worker/API/batch/extraction DB calls are patched to `tests/fakes.py`. Live runs and seed still need Mongo.
 - `tests/test_converter.py` guards the markitdown → pdfminer/pdfium chain; assert on content, not
   exact whitespace.
 - The worker finishes each converted doc (candidate stored, status `done`); `needs_ocr` docs are
-  skipped. `/candidates` lists legacy items (`?q=&favorite=&page=&page_size=`); `/candidates/{document_id}/profile`
+  skipped. `/candidates` lists legacy items (`?q=&favorite=&archived=&page=&page_size=`;
+  `archived=true` lists soft-removed records only); `/candidates/{document_id}/profile`
   serves a reduced `candidate_profiles` view (no phone or date of birth). `PUT` on that path edits
   the same reduced shape and updates both collections in place (protected fields keep their stored
   values); `PATCH /candidates/{document_id}/favorite` persists `favorite` on the candidate;

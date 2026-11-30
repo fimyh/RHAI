@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --experimental-strip-types --test lib/documents.test.ts"
+    "test": "node --experimental-strip-types --test lib/documents.test.ts lib/candidates.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

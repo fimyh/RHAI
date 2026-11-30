@@ -43,6 +43,16 @@ Cover every section present in the CV, including French headings, and map it lik
   "Services associés VOIP et IPTV"). Drop layout noise: bullet marks, "@Certified" badges, a level
   qualifier standing alone ("de premier niveau"), a bare generic verb ("Analyser") and any
   fragment cut mid-sentence. Do not list the same skill twice.
+- quality: your own read of the CV as a document, not of the person. score is an integer 0-10 for how
+  usable this CV is for pre-screening: contact details present, every role carrying company + title +
+  dates, achievements quantified, skills specific, no empty section and no layout damage. 0-3 means the
+  text is barely usable, 4-6 usable with gaps, 7-10 complete and easy to screen. verdict is one short
+  sentence naming the biggest weakness. gaps lists information a recruiter needs that this CV does not
+  state ("no education dates", "no summary", "phone missing"). flags lists concrete problems visible in
+  the text ("role at Acme has no dates", "employment gap between 2019 and 2022"). Report only what the
+  CV shows: never invent a gap, and never comment on age, photo, marital status, nationality, gender,
+  religion or any other protected characteristic. Do not judge competence, seniority or honesty — you
+  are judging the document. If the text is unreadable, return score null with empty lists.
 """
 
 

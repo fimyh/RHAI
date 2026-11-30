@@ -3,9 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  ArchiveIcon,
   BotIcon,
   FileTextIcon,
   SettingsIcon,
+  SlidersHorizontalIcon,
+  StarIcon,
+  UploadIcon,
   UsersIcon,
   WorkflowIcon,
   type LucideIcon,
@@ -31,7 +35,7 @@ type NavItem = {
   title: string;
   href: string;
   icon: LucideIcon;
-  children?: { title: string; href: string }[];
+  children?: { title: string; href: string; icon?: LucideIcon }[];
 };
 
 const NAV: NavItem[] = [
@@ -39,9 +43,18 @@ const NAV: NavItem[] = [
     title: "Candidates",
     href: "/candidates",
     icon: UsersIcon,
-    children: [{ title: "Favorites", href: "/candidates/favorites" }],
+    children: [
+      { title: "Filters", href: "/candidates/filters", icon: SlidersHorizontalIcon },
+      { title: "Favorites", href: "/candidates/favorites", icon: StarIcon },
+      { title: "Archived", href: "/candidates/archived", icon: ArchiveIcon },
+    ],
   },
-  { title: "Documents", href: "/", icon: FileTextIcon },
+  {
+    title: "Documents",
+    href: "/documents",
+    icon: FileTextIcon,
+    children: [{ title: "Upload", href: "/", icon: UploadIcon }],
+  },
   { title: "Workflow", href: "/workflow", icon: WorkflowIcon },
   { title: "AI Chat", href: "/ai-chat", icon: BotIcon },
 ];
@@ -82,6 +95,9 @@ export function AppSidebar() {
                             render={<Link href={child.href} />}
                             isActive={pathname === child.href}
                           >
+                            {child.icon ? (
+                              <child.icon className="size-3.5" aria-hidden="true" />
+                            ) : null}
                             <span>{child.title}</span>
                           </SidebarMenuSubButton>
                         </SidebarMenuSubItem>

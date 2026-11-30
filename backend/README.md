@@ -7,8 +7,9 @@ finishes the job by extracting and storing the candidate.
 **Current phase:** upload, dedupe, queue, `markitdown` conversion, `.md` backup and LLM-assisted
 extraction to `candidates` plus the richer `candidate_profiles` collection all work end to end in the
 worker. Ollama is the default provider, OpenRouter is switchable by env, and a failed LLM call falls
-back to the offline parser. `needs_ocr` documents are left alone (no OCR). A `/candidates` read
-endpoint exists; there is no auth or CI yet.
+back to the offline parser. `needs_ocr` documents are left alone (no OCR). The API also serves
+document listing/download, paginated candidate search (including archived records), reduced-profile
+read/edit, favorites, RH feedback and soft-archive; there is no auth or CI yet.
 
 ## Stack
 
@@ -29,7 +30,7 @@ endpoint exists; there is no auth or CI yet.
 flowchart TD
     subgraph API["API process — uvicorn app.main:app"]
         Main["app.main:app<br/>/health, lifespan → indexes"]
-        Routes["app.routers.documents<br/>POST /documents · GET /{id}"]
+        Routes["app.routers.documents<br/>POST/GET /documents · GET /{id} · GET /{id}/download"]
         Main --> Routes
     end
 
@@ -96,7 +97,7 @@ Copy `.env.example` to `.env` and fill in what you need. `app/config.py` loads `
 | `OPENROUTER_URL` | `https://openrouter.ai/api/v1` | OpenRouter base URL (`/chat/completions` appended) |
 | `OPENROUTER_API_KEY` | empty | Secret, sent only as a Bearer header, never logged |
 | `LLM_TIMEOUT_SECONDS` / `LLM_MAX_TOKENS` / `LLM_TEMPERATURE` | `60` / `4096` / `0` | LLM call settings |
-| `LLM_PROMPT_VERSION` | `cv-json-v4` | Stored in `candidates.prompt_version`; bump when the prompt changes |
+| `LLM_PROMPT_VERSION` | `cv-json-v5` | Stored in `candidates.prompt_version`; bump when the prompt changes |
 
 Override in the shell before launching, e.g. `$env:LLM_ENABLED = "true"; $env:LLM_PROVIDER = "openrouter"`. Keep real secrets in `.env` (gitignored); shell values always win over the file. Indexes are created at
 API startup (`app.main.lifespan`) and at worker startup.
@@ -151,9 +152,11 @@ recorded and the loop continues; each file takes one DB write. No args = one man
 | Method | Path | Result |
 |---|---|---|
 | `GET` | `/health` | `200 {"status":"ok"}` |
-| `POST` | `/documents` | `202` with `{id, status, ...}`; `413` over the size cap, `415` if bytes do not start with `%PDF-` |
+| `POST` | `/documents` | `202` with `{id, status, ...}` when queued, `200` when the same SHA-256 already exists; `413` over the size cap, `415` if bytes do not start with `%PDF-` |
+| `GET` | `/documents` | Newest 100 active documents |
 | `GET` | `/documents/{id}` | `200` with status and `tokens_used` (LLM total tokens, `0` offline), or `404` for an invalid/unknown ObjectId |
-| `GET` | `/candidates?q=&favorite=&page=&page_size=` | Paginated candidate list; `favorite=true/false` filters (excludes archived) |
+| `GET` | `/documents/{id}/download` | Streams the stored PDF as an attachment; `404` if the file is missing |
+| `GET` | `/candidates` | Paginated list, every criterion AND-ed: `q,name,email,phone,skills(repeatable = must have all),company,role,school,degree,language,certification,city,country,summary,source_language,extraction_model,judgment,notes,min_rating,max_rating,min_quality,max_quality,imported_from,imported_to,favorite,archived,page,page_size` (built by `_filter_query`; `archived=true` lists soft-removed ones) |
 | `GET` / `PUT` | `/candidates/{document_id}/profile` | Reduced profile view / edit it in place in both collections |
 | `PATCH` | `/candidates/{document_id}/favorite` | `{favorite: bool}`, persisted on the candidate |
 | `PATCH` | `/candidates/{document_id}/feedback` | `{felt_experience, rh_judgment, rh_rating}` (0–10), RH notes on the candidate |
@@ -215,7 +218,7 @@ POST /documents (202, status=queued, raw PDF saved)
 - Every extraction is cleaned before it is stored (`clean_profile` in `app/extraction.py`): bullet
   marks, `@Certified` badges, standalone level qualifiers ("de premier niveau"), one-word action
   verbs ("Analyser") and sentence fragments are dropped, and a value the CV split across table cells
-  is merged back. The LLM prompt (`cv-json-v4`) states the same rules.
+  is merged back. The LLM prompt (`cv-json-v5`) states the same rules.
 - `scripts/extract_candidates.py --force` refreshes every `done` document in one pass.
 - The worker does not hot-reload: restart `uv run python -m app.worker` after changing `app/` or
   `scripts/`. The API (`uvicorn --reload`) reloads by itself.
@@ -299,7 +302,7 @@ Open work, roughly in pipeline order:
       add backoff if network steps join the pipeline.
 - [x] **Worker liveness:** stale `converting` docs are requeued at startup and every 60 seconds; no
       manual restart needed.
-- [x] **Tests:** 70 tests cover upload/dedupe/size/status, worker claim/requeue/convert/extract/store,
+- [x] **Tests:** the suite covers upload/dedupe/size/status, worker claim/requeue/convert/extract/store,
       the batch PDF→MD workflow, offline extraction and mocked LLM calls/fallback with an in-memory DB.
 - [ ] **CI:** run at least `uv run pytest` on push (no workflows exist yet); add lint/typecheck when
       tooling is chosen.
