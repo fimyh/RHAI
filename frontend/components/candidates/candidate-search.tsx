@@ -14,7 +14,7 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { CandidateFilters } from "@/lib/candidates";
+import { draftToFilters, type CandidateFilters } from "@/lib/candidates";
 import { CandidatesTable } from "./candidates-table";
 
 type FieldDef = {
@@ -88,10 +88,6 @@ const GROUPS: { id: string; title: string; fields: FieldDef[] }[] = [
   },
 ];
 
-function isNumeric(key: keyof CandidateFilters) {
-  return key === "min_rating" || key === "max_rating" || key === "min_quality" || key === "max_quality";
-}
-
 // Counted from the draft, so a tab shows its active criteria even while you work elsewhere.
 function filledCount(fields: FieldDef[], draft: Record<string, string>) {
   return fields.filter((field) => (draft[field.key] ?? "").trim() !== "").length;
@@ -112,25 +108,7 @@ export function CandidateSearch() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const next: Record<string, unknown> = {};
-    for (const group of GROUPS) {
-      for (const field of group.fields) {
-        const raw = (draft[field.key] ?? "").trim();
-        if (!raw) continue;
-        if (field.key === "skills") {
-          const list = raw
-            .split(",")
-            .map((skill) => skill.trim())
-            .filter(Boolean);
-          if (list.length) next.skills = list;
-        } else if (isNumeric(field.key)) {
-          next[field.key] = Number(raw);
-        } else {
-          next[field.key] = raw;
-        }
-      }
-    }
-    setApplied(next as CandidateFilters);
+    setApplied(draftToFilters(draft));
   }
 
   return (
@@ -183,7 +161,7 @@ export function CandidateSearch() {
                           id={field.key}
                           type={field.type ?? "text"}
                           min={field.type === "number" ? 0 : undefined}
-                          max={isNumeric(field.key) ? 10 : undefined}
+                          max={field.type === "number" ? 10 : undefined}
                           placeholder={field.placeholder}
                           value={draft[field.key] ?? ""}
                           onChange={(event) =>

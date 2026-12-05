@@ -19,6 +19,8 @@ export type CandidateListItem = {
   experiences: CandidateExperience[];
   extraction_model: string | null;
   favorite?: boolean;
+  // Set when another active candidate shares the same email (or phone) key.
+  duplicate_of?: string | null;
   // The AI score only; the verdict, gaps and flags come from the profile endpoint.
   quality_score?: number | null;
 };
@@ -68,6 +70,30 @@ export type CandidateFilters = {
   imported_from?: string;
   imported_to?: string;
 };
+
+const NUMERIC_FILTERS = new Set(["min_rating", "max_rating", "min_quality", "max_quality"]);
+
+// Turns a form's string draft into the typed filters the table sends to GET /candidates.
+export function draftToFilters(draft: Record<string, string>): CandidateFilters {
+  const filters: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(draft)) {
+    const value = raw.trim();
+    if (!value) continue;
+    if (key === "skills") {
+      const list = value
+        .split(",")
+        .map((skill) => skill.trim())
+        .filter(Boolean);
+      if (list.length) filters.skills = list;
+    } else if (NUMERIC_FILTERS.has(key)) {
+      const number = Number(value);
+      if (Number.isFinite(number)) filters[key] = number;
+    } else {
+      filters[key] = value;
+    }
+  }
+  return filters as CandidateFilters;
+}
 
 export type CandidateProfile = {
   document_id: string;
@@ -121,6 +147,39 @@ export type CandidateProfile = {
     prompt_version: string | null;
   };
 };
+
+// Chronological view of one profile: both work and education, newest start first, undated last.
+export type TimelineEntry = {
+  kind: "experience" | "education";
+  title: string;
+  subtitle: string | null;
+  start: string | null;
+  end: string | null;
+  current: boolean;
+};
+
+export function candidateTimeline(profile: CandidateProfile): TimelineEntry[] {
+  const entries: TimelineEntry[] = [
+    ...profile.work_experience.map((job) => ({
+      kind: "experience" as const,
+      title: job.job_title ?? "Role",
+      subtitle: job.company,
+      start: job.start_date,
+      end: job.end_date,
+      current: job.is_current,
+    })),
+    ...profile.education.map((entry) => ({
+      kind: "education" as const,
+      title: entry.degree ?? "Education",
+      subtitle: entry.institution,
+      start: entry.start_date,
+      end: entry.end_date,
+      current: false,
+    })),
+  ];
+  // Dates are ISO strings (YYYY-MM-DD), so a plain string compare sorts them.
+  return entries.sort((a, b) => (b.start ?? "").localeCompare(a.start ?? ""));
+}
 
 export type Completeness = {
   complete: number;

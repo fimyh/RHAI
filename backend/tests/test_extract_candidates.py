@@ -222,6 +222,31 @@ async def test_force_refreshes_existing_candidate_in_place(env):
     assert extractor.texts == [MARKDOWN]
 
 
+async def test_force_keeps_stored_extraction_when_the_llm_falls_back(env):
+    # A transient provider error must not replace a real extraction with an offline shell.
+    db, extractor = env
+    doc_id = await _insert_doc(db, status=DocumentStatus.done.value)
+    await db.candidates.insert_one(
+        {
+            "document_id": doc_id,
+            "email": "llm@example.com",
+            "extraction_model": "deepseek/some-model",
+            "skills": ["Python"],
+        }
+    )
+    await db.candidate_profiles.insert_one(
+        {"document_id": doc_id, "contact": {"email": "llm@example.com"}}
+    )
+    extractor.used_fallback = True
+
+    await extract_candidates.main(refresh=True)
+
+    assert db.candidates.docs[0]["email"] == "llm@example.com"
+    assert db.candidates.docs[0]["extraction_model"] == "deepseek/some-model"
+    assert db.documents.docs[0]["status"] == DocumentStatus.done
+    assert db.documents.docs[0]["steps"]["extract"]["status"] == "skipped"
+
+
 async def test_force_failure_keeps_existing_candidate_and_done_status(env):
     db, extractor = env
     doc_id = await _insert_doc(db, status=DocumentStatus.done.value)
@@ -309,3 +334,16 @@ async def test_scheduled_mode_reruns_and_skips_completed(env, capsys, monkeypatc
     assert "done: 0 done, 0 skipped, 0 failed" in out
     assert sleeps == [7, 7]
     assert len(extractor.texts) == 1
+
+
+async def test_second_candidate_with_the_same_email_is_flagged_as_duplicate(env):
+    db, extractor = env
+    first = await _insert_doc(db)
+    second = await _insert_doc(db)
+
+    await extract_candidates.main()
+
+    by_document = {doc["document_id"]: doc for doc in db.candidates.docs}
+    assert by_document[first]["duplicate_of"] is None
+    assert by_document[second]["duplicate_of"] == str(first)
+    assert by_document[first]["dedupe_key"] == by_document[second]["dedupe_key"]

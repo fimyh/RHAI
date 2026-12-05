@@ -5,6 +5,7 @@ import pytest
 from bson import ObjectId
 
 from app import config, worker
+from app.extraction import LocalMarkdownExtractor
 from app.models import DocumentStatus
 from tests.fakes import FakeDB
 
@@ -32,6 +33,33 @@ async def test_requeue_stale_only_touches_old_claims():
     assert await worker.requeue_stale(db) == 1
     assert (await db.documents.find_one({"_id": old.inserted_id}))["status"] == DocumentStatus.queued
     assert (await db.documents.find_one({"_id": fresh.inserted_id}))["status"] == DocumentStatus.converting
+
+
+async def test_requeue_stale_fails_a_document_that_exhausted_its_attempts():
+    db = FakeDB()
+    old_claim = datetime.now(UTC) - worker.STALE_AFTER - timedelta(minutes=1)
+    dead = await db.documents.insert_one(
+        {
+            "status": DocumentStatus.converting.value,
+            "claimed_at": old_claim,
+            "attempts": worker.MAX_ATTEMPTS,
+        }
+    )
+    alive = await db.documents.insert_one(
+        {
+            "status": DocumentStatus.converting.value,
+            "claimed_at": old_claim,
+            "attempts": worker.MAX_ATTEMPTS - 1,
+        }
+    )
+
+    assert await worker.requeue_stale(db) == 1
+
+    stopped = await db.documents.find_one({"_id": dead.inserted_id})
+    assert stopped["status"] == DocumentStatus.failed
+    assert "max attempts" in stopped["error"]
+    requeued = await db.documents.find_one({"_id": alive.inserted_id})
+    assert requeued["status"] == DocumentStatus.queued
 
 
 async def test_claim_one_takes_oldest_queued_and_increments_attempts():
@@ -99,6 +127,39 @@ async def test_process_finishes_job_after_conversion(monkeypatch):
     assert profile["document_id"] == doc_id
     assert profile["contact"]["email"] == "jane@example.com"
     assert profile["metadata"]["schema_version"] == "candidate-profile-v1"
+
+
+async def test_process_does_not_refresh_an_existing_candidate_without_the_flag(monkeypatch):
+    db = FakeDB()
+    doc_id = await _insert_doc(db)
+    await db.candidates.insert_one(
+        {"document_id": doc_id, "full_name": "Old", "email": "old@example.com", "skills": []}
+    )
+    await db.candidate_profiles.insert_one({"document_id": doc_id})
+    monkeypatch.setattr(worker.converter, "to_markdown", lambda _: MARKDOWN)
+
+    await worker.process(db, {"_id": doc_id, "storage_ref": "cv.pdf", "sha256": "test-sha"})
+
+    assert (await db.candidates.find_one({"document_id": doc_id}))["email"] == "old@example.com"
+
+
+async def test_process_refreshes_when_reextract_is_flagged(monkeypatch):
+    db = FakeDB()
+    doc_id = await _insert_doc(db)
+    await db.candidates.insert_one(
+        {"document_id": doc_id, "full_name": "Old", "email": "old@example.com", "skills": []}
+    )
+    await db.candidate_profiles.insert_one({"document_id": doc_id})
+    monkeypatch.setattr(worker.converter, "to_markdown", lambda _: MARKDOWN)
+    # Pin the offline parser: a FallbackExtractor that fell back would refuse the write.
+    monkeypatch.setattr(worker, "extractor", LocalMarkdownExtractor())
+
+    await worker.process(
+        db, {"_id": doc_id, "storage_ref": "cv.pdf", "sha256": "test-sha", "reextract": True}
+    )
+
+    assert (await db.candidates.find_one({"document_id": doc_id}))["email"] == "jane@example.com"
+    assert (await db.documents.find_one({"_id": doc_id}))["reextract"] is False
 
 
 async def test_process_marks_scanned_pdf_as_needs_ocr(monkeypatch):

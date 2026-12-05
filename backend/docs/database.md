@@ -1,6 +1,6 @@
 # Database schema
 
-MongoDB, database name `rhai` (env `MONGO_DB`). Four collections; everything else is embedded.
+MongoDB, database name `rhai` (env `MONGO_DB`). Five collections; everything else is embedded.
 
 ```mermaid
 erDiagram
@@ -34,6 +34,7 @@ erDiagram
         date claimed_at "stale-job detection"
         date created_at
         date updated_at
+        date retention_until "created_at + RETENTION_DAYS (default 730); informational, nothing purges"
     }
 
     WORKFLOW_LOGS {
@@ -51,6 +52,15 @@ erDiagram
         string reason
     }
 
+    USERS {
+        ObjectId _id PK
+        string username UK
+        string password_hash "pbkdf2_sha256$iterations$salt$hash"
+        string role "admin|recruiter|guest"
+        date created_at
+        date updated_at
+    }
+
     CANDIDATES {
         ObjectId _id PK
         ObjectId document_id FK,UK
@@ -58,6 +68,8 @@ erDiagram
         string email
         string phone
         string location
+        string city
+        string country "canonical English (Maroc -> Morocco) via canonical_country; the country= filter maps the same way"
         array links "linkedin, github, portfolio"
         array skills "string list"
         string summary
@@ -66,6 +78,8 @@ erDiagram
         string prompt_version
         object quality "AI read of the document: score 0-10, verdict, gaps[], flags[]; null offline"
         bool favorite "persisted by PATCH /candidates/{document_id}/favorite"
+        string dedupe_key "sha256 of email (else phone digits); same person across re-saved PDFs"
+        string duplicate_of "document_id of the oldest active row with the same dedupe_key; null"
         string felt_experience "RH-authored, PATCH /candidates/{document_id}/feedback"
         string rh_judgment "RH-authored, PATCH /candidates/{document_id}/feedback"
         int rh_rating "0-10, PATCH /candidates/{document_id}/feedback"
@@ -158,6 +172,7 @@ candidate_profiles: { document_id: 1 } unique
                     { work_experience.company: 1 }
 workflow_logs: { document_id: 1, pipeline: 1, step: 1, at: 1 } unique  // event dedupe
                { step: 1, status: 1, at: -1 }                         // metrics scans
+users:        { username: 1 } unique                                  // login lookup
 ```
 
 ## Why it is shaped this way
@@ -169,6 +184,11 @@ workflow_logs: { document_id: 1, pipeline: 1, step: 1, at: 1 } unique  // event 
 5. **Candidates and profiles come from one LLM extraction with an offline fallback.** After a successful conversion the worker runs the same extraction pass as `scripts/extract_candidates.py` in that pass: `build_extractor()` uses `LLMCVExtractor` when `LLM_ENABLED=true` (Ollama by default, OpenRouter by env), asks for JSON matching `CVProfile.model_json_schema()` — covering contact details, summary, skills, every experience/education/certification/language entry — validates with `CVProfile.model_validate`, and writes the legacy candidate plus `app/profiles.py`'s richer `candidate_profiles` projection. A failed LLM call falls back to `LocalMarkdownExtractor`; `extraction_model` and `prompt_version` record which extractor ran. That same reply also carries `quality` — the model's rubric read of the document (`score` clamped to 0-10, `verdict`, `gaps`, `flags`) — which `app/profiles.py` does not project, so it lives on `candidates` only and the profile GET merges it from there; the offline parser leaves it `null`, and it judges the document, never the person. It never invents a value, so unknown `CVProfile` scalars stay `null`, and it never re-converts the PDF or re-extracts a doc that already has both records. `needs_ocr` documents have no text layer and are left alone (no OCR).
 6. **Re-extraction is an in-place update.** `scripts/extract_candidates.py --force` reads stored markdown for `done` documents and refreshes their candidate and profile with `$set`: `_id`, `document_id` and `created_at` are preserved, and `updated_at` is bumped. A failed refresh leaves the existing records intact and the document `done`; there is no delete/insert path for an existing candidate or profile.
 7. **Delete is a soft remove.** `DELETE /candidates/{document_id}` sets `archived`/`archived_at` on the document, candidate and profile, and moves the raw PDF plus both `.md` copies into `archive/`. No record is dropped. List/profile, worker claims and backfill all skip archived documents so a refresh cannot resurrect them.
-8. **`workflow_logs` is append-only.** `app/workflow_log.py` mirrors `documents.steps` into one event per step, plus `queued`/`converting` and a final `status` event. Each event carries `pipeline`, `at`, `duration_ms` (since the previous event) and optional `error`/`path`/`reason`, so counts, success rates and step latencies can be queried without touching the queue. Unique `{document_id, pipeline, step, at}` makes replay safe. No CV text is logged.
+8. **Erasure is a hard remove, including archived records.** `DELETE /candidates/{document_id}/erase` deletes the document, candidate, profile and its `workflow_logs`, after unlinking every copy it can name: `storage_ref`, `md_backup_ref`, `md_storage_ref`, `data/uploads/<sha>.pdf`, `extracted_md/<sha>.md`, and `archive/<sha>.pdf|.md`. It is the GDPR path — archive is reversible, erasure is not — and there is no confirmation step to undo.
+9. **`retention_until` is a deadline, not a job.** Uploads store `created_at + RETENTION_DAYS` (default 730); the documents table shows it. Nothing purges automatically: an expired CV is erased by an explicit call, never by a timer that could delete the wrong record.
+10. **`workflow_logs` is append-only.** `app/workflow_log.py` mirrors `documents.steps` into one event per step, plus `queued`/`converting` and a final `status` event. Each event carries `pipeline`, `at`, `duration_ms` (since the previous event) and optional `error`/`path`/`reason`, so counts, success rates and step latencies can be queried without touching the queue. Unique `{document_id, pipeline, step, at}` makes replay safe. No CV text is logged. `GET /workflow/logs` and `/workflow/stats` read it; erasure is the only delete.
 
-No `jobs` collection: `status` + `claimed_at` on `documents` is the queue. No `users` collection until auth is specified.
+No `jobs` collection: `status` + `claimed_at` on `documents` is the queue. `users` holds only
+credentials and the role (`admin`/`recruiter`/`guest`, no per-resource grants); sessions are stateless
+JWTs, so there is no sessions collection. PII masking is applied on the way out for guests — stored
+records are never rewritten.

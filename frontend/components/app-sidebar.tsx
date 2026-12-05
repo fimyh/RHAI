@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   ArchiveIcon,
   BotIcon,
   FileTextIcon,
+  LogOutIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
   StarIcon,
@@ -14,6 +15,17 @@ import {
   WorkflowIcon,
   type LucideIcon,
 } from "lucide-react";
+import type { Session } from "@/components/app-shell";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Sidebar,
   SidebarContent,
@@ -56,11 +68,18 @@ const NAV: NavItem[] = [
     children: [{ title: "Upload", href: "/", icon: UploadIcon }],
   },
   { title: "Workflow", href: "/workflow", icon: WorkflowIcon },
-  { title: "AI Chat", href: "/ai-chat", icon: BotIcon },
+  { title: "AI Search", href: "/ai-chat", icon: BotIcon },
 ];
 
-export function AppSidebar() {
+export function AppSidebar({ session }: { session: Session }) {
   const pathname = usePathname();
+  const router = useRouter();
+
+  async function signOut() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.replace("/login");
+    router.refresh();
+  }
 
   return (
     <Sidebar collapsible="icon">
@@ -113,14 +132,49 @@ export function AppSidebar() {
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton
-              render={<Link href="/settings" />}
-              isActive={pathname === "/settings"}
-              tooltip="Settings"
-            >
-              <SettingsIcon />
-              <span className="group-data-[collapsible=icon]:hidden">Settings</span>
-            </SidebarMenuButton>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={<SidebarMenuButton size="lg" className="cursor-pointer" />}
+              >
+                <Avatar size="sm">
+                  <AvatarFallback>{session.username.slice(0, 2).toUpperCase()}</AvatarFallback>
+                </Avatar>
+                <div className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
+                  <span className="truncate text-sm font-medium">{session.username}</span>
+                  <span className="truncate text-xs text-muted-foreground">{session.role}</span>
+                </div>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="min-w-56">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>
+                    <div className="flex items-center gap-2">
+                      <Avatar size="sm">
+                        <AvatarFallback>
+                          {session.username.slice(0, 2).toUpperCase()}
+                        </AvatarFallback>
+                      </Avatar>
+                      <div className="grid min-w-0 leading-tight">
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {session.username}
+                        </span>
+                        <span className="truncate text-xs text-muted-foreground">
+                          {session.role}
+                        </span>
+                      </div>
+                    </div>
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => router.push("/settings")}>
+                    <SettingsIcon />
+                    Settings
+                  </DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" onClick={() => void signOut()}>
+                    <LogOutIcon />
+                    Sign out
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>

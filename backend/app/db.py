@@ -25,6 +25,7 @@ async def ensure_indexes() -> None:
     await db.candidates.create_index("document_id", unique=True)
     await db.candidates.create_index("email")
     await db.candidates.create_index("skills")
+    await db.candidates.create_index("dedupe_key")
     await db.candidate_profiles.create_index("document_id", unique=True)
     await db.candidate_profiles.create_index("contact.email")
     await db.candidate_profiles.create_index("skills")
@@ -33,6 +34,7 @@ async def ensure_indexes() -> None:
         [("document_id", 1), ("pipeline", 1), ("step", 1), ("at", 1)], unique=True
     )
     await db.workflow_logs.create_index([("step", 1), ("status", 1), ("at", -1)])
+    await db.users.create_index("username", unique=True)
 
 
 async def close() -> None:

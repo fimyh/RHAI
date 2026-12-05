@@ -1,6 +1,7 @@
 "use client";
 
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   AlertCircleIcon,
   BrainCircuitIcon,
@@ -24,7 +25,7 @@ import {
   AttachmentTitle,
 } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardAction,
@@ -36,6 +37,7 @@ import {
 } from "@/components/ui/card";
 import { Field, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { useSession } from "@/components/app-shell";
 import {
   Popover,
   PopoverContent,
@@ -64,7 +66,8 @@ const STATUS_HINTS: Record<DocumentStatus, string> = {
   converted: "Markdown ready — extraction continues in the same pass.",
   extracting: "Validating CVProfile and storing the candidate.",
   done: "Candidate stored.",
-  needs_ocr: "No text layer found — extraction cannot run.",
+  needs_ocr:
+    "Too little text in this PDF to extract a candidate — it is either a scan or an almost empty page. OCR is not configured, so re-upload a text-based PDF.",
   failed: "Pipeline stopped on an error.",
 };
 
@@ -77,7 +80,7 @@ const STATUS_TOASTS: Record<
   converted: { title: "Conversion finished", type: "success" },
   extracting: { title: "Extraction started", type: "loading" },
   done: { title: "Extraction finished — candidate stored", type: "success" },
-  needs_ocr: { title: "OCR required", type: "warning" },
+  needs_ocr: { title: "Not enough text to process", type: "warning" },
   failed: { title: "Processing failed", type: "error" },
 };
 
@@ -131,8 +134,10 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 });
 
 export default function Home() {
-  const [file, setFile] = useState<File | null>(null);
+  const canEdit = (useSession()?.role ?? "guest") !== "guest";
+  const [files, setFiles] = useState<File[]>([]);
   const [doc, setDoc] = useState<DocumentResponse | null>(null);
+  const [batch, setBatch] = useState<DocumentResponse[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [health, setHealth] = useState<string | null>(null);
@@ -226,18 +231,29 @@ export default function Home() {
     return () => clearInterval(timer);
   }, [doc?.id, doc?.status]);
 
-  function acceptFile(candidate: File | undefined) {
-    if (!candidate) return;
-    if (
-      candidate.type !== "application/pdf" &&
-      !candidate.name.toLowerCase().endsWith(".pdf")
-    ) {
+  function acceptFiles(list: FileList | null) {
+    if (!list?.length) return;
+    const picked = Array.from(list);
+    const pdfs = picked.filter(
+      (candidate) =>
+        candidate.type === "application/pdf" || candidate.name.toLowerCase().endsWith(".pdf"),
+    );
+    // The picker stays empty so the same file can be picked again after a removal.
+    if (inputRef.current) inputRef.current.value = "";
+    if (!pdfs.length) {
       setError("Only PDF files are supported.");
-      setFile(null);
       return;
     }
-    setError(null);
-    setFile(candidate);
+    setError(
+      pdfs.length === picked.length
+        ? null
+        : `${picked.length - pdfs.length} file(s) skipped: only PDFs are supported.`,
+    );
+    setFiles((current) => [...current, ...pdfs]);
+  }
+
+  function removeFile(index: number) {
+    setFiles((current) => current.filter((_, position) => position !== index));
   }
 
   function stageStatus(index: number): "running" | "error" | "pending" | "done" {
@@ -260,45 +276,60 @@ export default function Home() {
     // Every step passed OK — clear the chain, the document card and the picked file
     // so the card is idle and ready for the next CV.
     setDoc(null);
+    setBatch([]);
     setEvents([]);
     setError(null);
-    setFile(null);
+    setFiles([]);
     if (inputRef.current) inputRef.current.value = "";
     localStorage.removeItem("rhai:last-document");
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!file) return;
+    if (!files.length) return;
 
     setUploading(true);
     setError(null);
     setDoc(null);
+    setBatch([]);
     setEvents([]);
 
+    const uploaded: DocumentResponse[] = [];
     try {
-      const body = new FormData();
-      body.append("file", file);
-      const response = await fetch("/api/documents", { method: "POST", body });
-      if (!response.ok) {
-        const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(payload?.detail ?? `Upload failed (${response.status})`);
+      // Sequential on purpose: the worker claims one document at a time anyway, and a single
+      // failure names the file instead of losing the whole batch.
+      for (const item of files) {
+        const body = new FormData();
+        body.append("file", item);
+        const response = await fetch("/api/documents", { method: "POST", body });
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
+          throw new Error(`${item.name}: ${payload?.detail ?? `upload failed (${response.status})`}`);
+        }
+        const result = (await response.json()) as DocumentResponse;
+        uploaded.push(result);
+        if (response.status === 200) {
+          // 200 (not 202) means the SHA-256 was already stored; skip the status toast for it.
+          // shortcut: DocumentResponse has no archived flag, so a re-uploaded archived CV just
+          // reads as "already in the corpus" — add the field if RH needs a separate warning.
+          announcedRef.current = `${result.id}:${result.status}`;
+          toast.add({
+            title: "Already uploaded",
+            description: `"${item.name}" is already in the corpus (${result.status}).`,
+            type: "warning",
+          });
+        }
       }
-      const uploaded = (await response.json()) as DocumentResponse;
-      if (response.status === 200) {
-        // 200 (not 202) means the SHA-256 was already stored; skip the status toast for it.
-        // shortcut: DocumentResponse has no archived flag, so a re-uploaded archived CV just reads
-        // as "already in the corpus" — add the field if RH needs a separate warning.
-        announcedRef.current = `${uploaded.id}:${uploaded.status}`;
-        toast.add({
-          title: "Already uploaded",
-          description: `"${file.name}" is already in the corpus (${uploaded.status}).`,
-          type: "warning",
-        });
+      setBatch(uploaded);
+      // Follow the first document the worker still has to process; fall back to the first one.
+      const tracked = uploaded.find((entry) => !isTerminal(entry.status)) ?? uploaded[0];
+      if (tracked) {
+        localStorage.setItem("rhai:last-document", tracked.id);
+        setDoc(tracked);
       }
-      localStorage.setItem("rhai:last-document", uploaded.id);
-      setDoc(uploaded);
     } catch (cause) {
+      setBatch(uploaded);
+      if (uploaded.length) setDoc(uploaded[0]);
       setError(cause instanceof Error ? cause.message : "Upload failed");
     } finally {
       setUploading(false);
@@ -310,7 +341,7 @@ export default function Home() {
       <div className="col-span-full flex flex-col gap-2">
         <h1 className="text-2xl font-semibold tracking-tight">CV ingestion</h1>
         <p className="text-sm text-muted-foreground">
-          Upload a PDF. Its status follows the backend worker automatically.
+          Upload one or more PDFs. Their status follows the backend worker automatically.
         </p>
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           Backend health:
@@ -324,6 +355,7 @@ export default function Home() {
         </p>
       </div>
 
+      {canEdit ? (
       <Card className="min-w-0">
         <form onSubmit={submit}>
           <CardHeader>
@@ -337,10 +369,11 @@ export default function Home() {
                   ref={inputRef}
                   id="file"
                   type="file"
+                  multiple
                   accept="application/pdf,.pdf"
                   className="sr-only"
                   disabled={busy}
-                  onChange={(event) => acceptFile(event.target.files?.[0])}
+                  onChange={(event) => acceptFiles(event.target.files)}
                 />
                 <label
                   htmlFor="file"
@@ -359,52 +392,71 @@ export default function Home() {
                     event.preventDefault();
                     setDragging(false);
                     if (busy) return;
-                    acceptFile(event.dataTransfer.files[0]);
+                    acceptFiles(event.dataTransfer.files);
                   }}
                 >
                   <UploadIcon />
                   <span className="text-sm font-medium">
-                    {dragging ? "Drop the PDF here" : "Drop a PDF here or click to browse"}
+                    {dragging ? "Drop the PDFs here" : "Drop PDFs here or click to browse"}
                   </span>
-                  <span className="text-xs text-muted-foreground">PDF only · up to 10 MB</span>
+                  <span className="text-xs text-muted-foreground">PDF only · up to 10 MB each</span>
                 </label>
-                {file && (
-                  <Attachment state={attachmentState} size="sm">
+                {files.map((item, index) => (
+                  <Attachment
+                    key={`${item.name}-${item.size}-${index}`}
+                    state={attachmentState}
+                    size="sm"
+                  >
                     <AttachmentMedia>
                       <FileTextIcon />
                     </AttachmentMedia>
                     <AttachmentContent>
-                      <AttachmentTitle>{file.name}</AttachmentTitle>
+                      <AttachmentTitle>{item.name}</AttachmentTitle>
                       <AttachmentDescription>
-                        PDF · {Math.max(1, Math.ceil(file.size / 1024))} KB ·{" "}
-                        {ATTACHMENT_STATE_LABELS[attachmentState]}
+                        PDF · {Math.max(1, Math.ceil(item.size / 1024))} KB
+                        {files.length === 1
+                          ? ` · ${ATTACHMENT_STATE_LABELS[attachmentState]}`
+                          : ""}
                       </AttachmentDescription>
                     </AttachmentContent>
                     <AttachmentActions>
                       <AttachmentAction
-                        aria-label={`Remove ${file.name}`}
+                        aria-label={`Remove ${item.name}`}
                         disabled={busy}
-                        onClick={() => {
-                          setFile(null);
-                          if (inputRef.current) inputRef.current.value = "";
-                        }}
+                        onClick={() => removeFile(index)}
                       >
                         <XIcon />
                       </AttachmentAction>
                     </AttachmentActions>
                   </Attachment>
-                )}
+                ))}
               </Field>
             </FieldGroup>
           </CardContent>
           <CardFooter className="mt-(--card-spacing) mb-(--card-spacing) justify-end">
-            <Button type="submit" disabled={!file || busy}>
+            <Button type="submit" disabled={!files.length || busy}>
               {(uploading || workflowBusy) && <Spinner data-icon="inline-start" />}
-              {uploading ? "Uploading…" : workflowBusy ? "Processing…" : "Upload PDF"}
+              {uploading
+                ? `Uploading ${files.length}…`
+                : workflowBusy
+                  ? "Processing…"
+                  : files.length > 1
+                    ? `Upload ${files.length} PDFs`
+                    : "Upload PDF"}
             </Button>
           </CardFooter>
         </form>
       </Card>
+      ) : (
+        <Card className="min-w-0">
+          <CardHeader>
+            <CardTitle>Read-only guest</CardTitle>
+            <CardDescription>
+              Your account can browse candidates but cannot upload, edit or download CVs.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      )}
 
       <Card className="min-w-0">
         <CardHeader>
@@ -478,7 +530,7 @@ export default function Home() {
                     </TraceIcon>
                     <TraceTitle>
                       {doc.status === "needs_ocr"
-                        ? "Stopped: PDF has no text layer"
+                        ? "Stopped: not enough text in the PDF"
                         : "Pipeline failed"}
                     </TraceTitle>
                     <TraceDescription>
@@ -498,7 +550,7 @@ export default function Home() {
       {error && (
         <Alert variant="destructive" className="col-span-full">
           <AlertCircleIcon />
-          <AlertTitle>Upload failed</AlertTitle>
+          <AlertTitle>Upload problem</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
@@ -533,6 +585,31 @@ export default function Home() {
                 <span className="text-right text-destructive">{doc.error}</span>
               </div>
             )}
+          </CardContent>
+        </Card>
+      )}
+      {batch.length > 1 && (
+        <Card size="sm" className="col-span-full" aria-live="polite">
+          <CardHeader>
+            <CardTitle>Uploaded in this run</CardTitle>
+            <CardAction>
+              <Link
+                href="/documents"
+                className={buttonVariants({ variant: "outline", size: "xs" })}
+              >
+                All documents
+              </Link>
+            </CardAction>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2 text-sm">
+            {batch.map((entry) => (
+              <span key={entry.id} className="truncate">
+                {entry.original_filename ?? entry.id}
+              </span>
+            ))}
+            <span className="text-xs text-muted-foreground">
+              The workflow above follows the first one; every status is in Documents.
+            </span>
           </CardContent>
         </Card>
       )}

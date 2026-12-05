@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useSession } from "@/components/app-shell";
 import {
   columnVisibilityFeature,
   createColumnHelper,
@@ -137,6 +138,8 @@ function ProfileDetails({
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
+  const role = useSession()?.role ?? "guest";
+  const canEdit = role !== "guest";
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -213,7 +216,7 @@ function ProfileDetails({
           <SheetTitle>{profile?.full_name ?? "Candidate profile"}</SheetTitle>
         </div>
         <div className="-mt-1 mr-8 flex gap-1">
-          {profile && !editing ? (
+          {profile && !editing && canEdit ? (
             <Button
               variant="ghost"
               size="icon-sm"
@@ -377,7 +380,12 @@ function ProfileDetails({
           <>
             <section className="flex flex-col gap-1">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Contact</h3>
-              <p className="text-sm">{display(profile.contact.email)} · {place(profile.contact.location)}</p>
+              <p className="text-sm">
+                <span className="select-none blur-[3px]" title="Hidden for guests">
+                  {display(profile.contact.email)}
+                </span>{" "}
+                · {place(profile.contact.location)}
+              </p>
             </section>
 
             <section className="flex flex-col gap-2">
@@ -417,6 +425,24 @@ function ProfileDetails({
                 )}
               </div>
             </section>
+
+            {profile.quality ? (
+              <section className="flex flex-col gap-1">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">AI quality</h3>
+                {profile.quality.score != null ? (
+                  <Badge variant="outline" className={scoreBadgeClass(profile.quality.score)}>
+                    {profile.quality.score}/10
+                  </Badge>
+                ) : null}
+                {profile.quality.verdict ? <p className="text-sm">{profile.quality.verdict}</p> : null}
+                {profile.quality.gaps?.length ? (
+                  <p className="text-muted-foreground text-xs">Gaps: {profile.quality.gaps.join("; ")}</p>
+                ) : null}
+                {profile.quality.flags?.length ? (
+                  <p className="text-muted-foreground text-xs">Flags: {profile.quality.flags.join("; ")}</p>
+                ) : null}
+              </section>
+            ) : null}
 
             {profile.education.length ? (
               <section className="flex flex-col gap-1">
@@ -475,6 +501,7 @@ function CandidateActions({
   onChanged: () => void;
 }) {
   const router = useRouter();
+  const role = useSession()?.role ?? "guest";
   const [open, setOpen] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
@@ -538,58 +565,60 @@ function CandidateActions({
           >
             <EyeIcon />
           </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  className="cursor-pointer"
-                  aria-label="More actions"
-                />
-              }
-            >
-              <MoreHorizontalIcon />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-max min-w-max">
-              <DropdownMenuGroup>
-                <DropdownMenuItem onClick={() => router.push(`/candidates/${documentId}`)}>
-                  <FileTextIcon />
-                  Open details page
-                </DropdownMenuItem>
+          {role !== "guest" ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    className="cursor-pointer"
+                    aria-label="More actions"
+                  />
+                }
+              >
+                <MoreHorizontalIcon />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-max min-w-max">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onClick={() => router.push(`/candidates/${documentId}`)}>
+                    <FileTextIcon />
+                    Open details page
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => void toggleFavorite()}
+                    disabled={pending}
+                    aria-pressed={saved}
+                  >
+                    {saved ? <BookmarkCheckIcon /> : <BookmarkIcon />}
+                    {saved ? "Remove from favorites" : "Add to favorites"}
+                  </DropdownMenuItem>
+                  {error ? <DropdownMenuItem disabled>{error}</DropdownMenuItem> : null}
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setEditing(true);
+                      setOpen(true);
+                    }}
+                  >
+                    <PencilIcon />
+                    Edit profile
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  onClick={() => void toggleFavorite()}
-                  disabled={pending}
-                  aria-pressed={saved}
-                >
-                  {saved ? <BookmarkCheckIcon /> : <BookmarkIcon />}
-                  {saved ? "Remove from favorites" : "Add to favorites"}
-                </DropdownMenuItem>
-                {error ? <DropdownMenuItem disabled>{error}</DropdownMenuItem> : null}
-                <DropdownMenuItem
+                  variant="destructive"
                   onClick={() => {
-                    setEditing(true);
-                    setOpen(true);
+                    setOpen(false);
+                    setDeleteError(null);
+                    setConfirmOpen(true);
                   }}
                 >
-                  <PencilIcon />
-                  Edit profile
+                  <Trash2Icon />
+                  Delete profile
                 </DropdownMenuItem>
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                variant="destructive"
-                onClick={() => {
-                  setOpen(false);
-                  setDeleteError(null);
-                  setConfirmOpen(true);
-                }}
-              >
-                <Trash2Icon />
-                Delete profile
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
         </ButtonGroup>
         <ProfileDetails
           documentId={documentId}
@@ -643,6 +672,15 @@ const columns = columnHelper.columns([
               role="img"
               aria-label="Favorite candidate"
             />
+          ) : null}
+          {row.original.duplicate_of ? (
+            <Badge
+              variant="outline"
+              className="border-amber-500/50 text-amber-700 dark:text-amber-400"
+              title="Same email or phone as another active candidate"
+            >
+              Duplicate
+            </Badge>
           ) : null}
         </span>
       );

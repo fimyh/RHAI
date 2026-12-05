@@ -103,6 +103,7 @@ class DocumentResponse(BaseModel):
     original_filename: str | None = None
     error: str | None = None
     tokens_used: int = 0
+    retention_until: datetime | None = None
 
 
 class CandidateResponse(BaseModel):
@@ -135,6 +136,8 @@ class CandidateListItem(BaseModel):
     experiences: list[Experience] = Field(default_factory=list)
     extraction_model: str | None = None
     favorite: bool = False
+    # document_id of the oldest active row with the same email/phone identity key.
+    duplicate_of: str | None = None
     # The AI score only: the verdict, gaps and flags stay on the profile endpoint.
     quality_score: int | None = None
 
@@ -148,6 +151,10 @@ class CandidateListResponse(BaseModel):
 
 class FavoriteUpdate(BaseModel):
     favorite: bool
+
+
+class NLQuery(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
 
 
 class RHFeedbackUpdate(BaseModel):

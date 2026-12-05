@@ -4,6 +4,7 @@ Ollama and OpenRouter speak the same `/chat/completions` JSON shape, so one
 client covers both. No CV text is ever logged.
 """
 
+import asyncio
 import json
 import re
 from functools import cache
@@ -12,6 +13,10 @@ import httpx
 
 from app import config
 from app.models import CVProfile
+
+# OpenRouter 402 (budget/in-flight) and 429 (busy) clear on their own; a retry beats dropping to the
+# offline parser, which reads nothing from a table CV. 5xx here means the upstream provider hiccuped.
+RETRY_STATUS = {402, 429, 500, 502, 503, 504}
 
 SYSTEM_PROMPT = """You extract structured data from a CV. Reply with one JSON object only.
 Use this JSON schema: {schema}
@@ -63,8 +68,12 @@ def _system_prompt() -> str:
     return SYSTEM_PROMPT.replace("{schema}", schema)
 
 
-class LLMCVExtractor:
-    prompt_version = config.PROMPT_VERSION
+class LLMJSONClient:
+    """OpenAI-compatible `/chat/completions` client returning one parsed JSON object.
+
+    Ollama and OpenRouter speak the same shape, so one client covers both. CV extraction and
+    natural-language filter parsing share it; neither logs the prompt or the reply.
+    """
 
     def __init__(self, client: httpx.AsyncClient | None = None) -> None:
         self.provider = config.LLM_PROVIDER
@@ -81,15 +90,36 @@ class LLMCVExtractor:
         suffix = "/v1/chat/completions" if self.provider == "ollama" else "/chat/completions"
         return base + suffix
 
-    async def extract(self, markdown: str) -> CVProfile:
+    async def _post_with_retry(self, payload: dict, headers: dict) -> httpx.Response:
+        """Retry the statuses that clear on their own, then raise with the reason visible.
+
+        The message must carry the status and body: "HTTPStatusError" alone sent a whole corpus to
+        the offline parser without saying why. Never include CV text (there is none here).
+        """
+        for attempt in range(3):
+            response = await self._client.post(self.endpoint, json=payload, headers=headers)
+            if response.status_code not in RETRY_STATUS or attempt == 2:
+                break
+            try:
+                delay = float(response.headers.get("Retry-After", 2 ** (attempt + 1)))
+            except ValueError:
+                delay = 2 ** (attempt + 1)
+            await asyncio.sleep(min(delay, 30))
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"{self.model} returned HTTP {response.status_code}: {response.text[:300]}"
+            )
+        return response
+
+    async def complete_json(self, system: str, user: str, *, max_tokens: int | None = None) -> dict:
         self.tokens_used = 0
         payload = {
             "model": self.model,
             "temperature": config.LLM_TEMPERATURE,
-            "max_tokens": config.LLM_MAX_TOKENS,
+            "max_tokens": max_tokens or config.LLM_MAX_TOKENS,
             "messages": [
-                {"role": "system", "content": _system_prompt()},
-                {"role": "user", "content": "CV text:\n" + markdown},
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
             ],
         }
         headers = {"Content-Type": "application/json"}
@@ -100,8 +130,7 @@ class LLMCVExtractor:
             # whole budget and the reply comes back empty. We only need the JSON.
             payload["reasoning"] = {"effort": "none"}
 
-        response = await self._client.post(self.endpoint, json=payload, headers=headers)
-        response.raise_for_status()
+        response = await self._post_with_retry(payload, headers)
         data = response.json()
         usage = data.get("usage") or {}
         self.tokens_used = int(usage.get("total_tokens") or 0)
@@ -111,11 +140,19 @@ class LLMCVExtractor:
             raise RuntimeError(
                 f"model returned no content (finish_reason={choice.get('finish_reason')})"
             )
-        return CVProfile.model_validate(json.loads(_strip_fences(content)))
+        return json.loads(_strip_fences(content))
 
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
+
+
+class LLMCVExtractor(LLMJSONClient):
+    prompt_version = config.PROMPT_VERSION
+
+    async def extract(self, markdown: str) -> CVProfile:
+        data = await self.complete_json(_system_prompt(), "CV text:\n" + markdown)
+        return CVProfile.model_validate(data)
 
 
 def _strip_fences(content: str) -> str:

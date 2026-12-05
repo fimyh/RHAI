@@ -2,8 +2,9 @@
 
 CV-ingestion backend: PDF upload → `202` → worker converts with `markitdown` → markdown stored on
 the document and backed up to `extracted_md/` → same worker pass extracts and writes `candidates`
-plus the richer `candidate_profiles` document. LLM extraction is optional (`LLM_ENABLED`); no OCR,
-auth or CI.
+plus the richer `candidate_profiles` document. LLM extraction is optional (`LLM_ENABLED`); auth is a
+JWT cookie over a `users` collection; no OCR. CI (`.github/workflows/ci.yml`) runs `uv run pytest` and
+`npm run build` + `npm test` on push and pull request.
 
 ## Commands
 
@@ -17,6 +18,8 @@ uv run pytest tests/test_converter.py # single file
 uv run python -m scripts.seed         # 100 dummy candidates + documents; idempotent, needs Mongo
 uv run python -m scripts.process_pdfs  # manual one pass; --interval SECONDS repeats until Ctrl+C
 uv run python -m scripts.extract_candidates  # backfill converted docs; --interval SECONDS repeats; --force refreshes existing candidates/profiles in place
+uv run python -m scripts.check_extraction  # read-only quality gate over the live corpus; exits 1 on a shell candidate
+uv run python -m scripts.create_user <username> <password> [--role admin|recruiter|guest]  # create or reset a login; needs Mongo
 uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 ```
 
@@ -30,10 +33,24 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 
 ## Invariants
 
+- Auth is a stateless HS256 JWT in an HttpOnly `rhai_session` cookie (`app/auth.py`), backed by
+  `users` (unique `username`, PBKDF2 hash, `role`). `app/main.py`'s middleware gates everything
+  except `/health`, `/auth/login`, `/docs`, `/redoc` and `/openapi.json`, and also accepts
+  `Authorization: Bearer`. Roles are `admin`, `recruiter` (default) and `guest`; the token carries
+  the role, so a role change only takes effect on the next login (or after `AUTH_SECRET` rotation).
+  `guest` is read-only and PII-masked: `app/masking.py` masks `email` in list/profile responses and
+  scrubs free text (summary, responsibilities), `?email=`/`?phone=` answer `403`, `q` skips the email
+  clause, the PDF download is `403`, and `original_filename` is `None`. Mutations use `require_roles("admin", "recruiter")`; hard erase is
+  `admin` only. Masking is response-side only — stored records keep the real values. `AUTH_SECRET`
+  defaults to a dev value — set it in `.env`; rotating it invalidates every session. `secure=False`
+  is a localhost-HTTP shortcut. Create logins with `scripts/create_user.py` (`--role`); never
+  hard-code one.
 - PyMongo `AsyncMongoClient`, never Motor (deprecated, EOL 2026).
 - Conversion/extraction never runs in a request handler. `documents.status` + `claimed_at` are the
   queue — no jobs collection. The worker requeues `converting` docs older than 10 min at startup and
-  every 60s; no manual restart needed.
+  every 60s; no manual restart needed. After `MAX_ATTEMPTS` (3) stale claims the document becomes
+  `failed` with `error="max attempts reached (3)"` instead of looping — a poison PDF would otherwise
+  starve the queue. `attempts` counts claims, so the cap is checked in `requeue_stale`, not on upload.
 - Import `markitdown` only in `app/converter.py`, behind `DocumentConverter`, so swapping in
   PyMuPDF/Azure DI is a one-file change. `to_markdown` is sync/CPU-bound: call it via
   `asyncio.to_thread`, never from a handler.
@@ -59,15 +76,23 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   `CVProfile`; a missing profile is backfilled even when the legacy candidate already exists.
   `date_of_birth` and work dates are stored as UTC `datetime`; unknown values stay `None`. Country is
   stored in English (`Maroc` → `Morocco`) and `is_current` is always a boolean.
-- `looks_scanned()` (<200 chars) is a heuristic; `markitdown` does not OCR. Calibrate the threshold
-  on the client's real corpus. No OCR is implemented; `needs_ocr` documents are left alone.
+- `looks_scanned()` (<200 chars) is a heuristic; `markitdown` does not OCR. Calibrated on the current
+  corpus: converted documents yield either 0-151 chars (a scan, or a page with a few words) or
+  2989+ (a real CV), so 200 sits in an empty gap — do not "fix" a false positive by raising it
+  without re-measuring. No OCR is implemented; `needs_ocr` documents are left alone and the UI says
+  "not enough text", never "OCR required".
 - After a successful conversion the worker calls `extract_candidates.process_one` in the same pass,
   so `converted` → `extracting` → `done` needs no separate process. `scripts/extract_candidates.py`
   is only a backfill for docs left in `converted` (e.g. a crash between the two writes).
 - Extraction uses `build_extractor()`: `LocalMarkdownExtractor` when `LLM_ENABLED=false`, otherwise
   `LLMCVExtractor` (Ollama/OpenRouter, OpenAI-compatible JSON → `CVProfile.model_validate`) wrapped
-  in `FallbackExtractor`, which falls back to the offline parser on any LLM error. Keep the LLM HTTP
-  code in `app/llm_extractor.py`; never log CV text or the API key. Unknown `CVProfile` scalars stay
+  in `FallbackExtractor`, which falls back to the offline parser on any LLM error. Transient statuses
+  (402/429/5xx) are retried twice, honouring `Retry-After`, before that fallback runs, and the raised
+  error carries the HTTP status plus body — a bare `HTTPStatusError` once sent the whole corpus to
+  the offline parser without saying why. `--force` then refuses to overwrite a stored extraction when
+  the fallback ran (`FallbackExtractor.used_fallback`), so a provider outage cannot downgrade the
+  corpus; read the `extract: skipped` step to see it. Keep the LLM HTTP code in `app/llm_extractor.py`;
+  never log CV text or the API key. Unknown `CVProfile` scalars stay
   `None` — never guess a value. Candidates are written with `document_id` unique plus
   `extraction_model`/`prompt_version` from the extractor actually used. `usage.total_tokens` from the
   LLM reply is stored on `documents.tokens_used` (0 for the offline parser) and returned by
@@ -85,6 +110,12 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   silently takes over. `LLM_PROVIDER` must match `LLM_MODEL` (`openrouter/*` vs a local Ollama tag).
   A router model (`openrouter/free`) gives a different extraction on every run — pin a model when
   the data must be reproducible.
+- Natural-language search (`app/nl_filters.py`, `POST /candidates/parse-filters`) reuses
+  `LLMJSONClient.complete_json` — the same HTTP/retry/reasoning plumbing as extraction, no second
+  client. The model's reply is untrusted: `clean_filters` keeps only the keys `_filter_query`
+  understands, coerces numbers (0-10) and `YYYY-MM-DD` dates, and drops everything else. The endpoint
+  never searches; the caller edits the values and then calls `GET /candidates`. When adding a filter
+  key, add it to `TEXT_FIELDS`/`NUMBER_FIELDS`/`DATE_FIELDS` there and to `_filter_query`.
 - The offline parser (`local-markdown-v4`) reads header fields in French and English: birth date
   (`25 mai 1991`, ISO, `dd/mm/yyyy`), age (`31 ans`), marital status (canonical `Married`/`Single`/
   `Divorced`/`Widowed`), city/country (country normalized to English, e.g. `Maroc` → `Morocco`) and
@@ -92,9 +123,15 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   skills and education stay empty there; that needs `LLM_ENABLED=true`.
 - Every extraction is cleaned by `clean_profile` (`app/extraction.py`) before it is stored: bullet
   marks, `@Certified` badges, standalone level qualifiers ("de premier niveau"), one-word action
-  verbs ("Analyser") and sentence fragments are dropped, and a value the CV split across table cells
-  is merged back. It runs in `process_one`, so `candidates` and `candidate_profiles` stay identical.
+  verbs ("Analyser") and sentence fragments are dropped, a value the CV split across table cells is
+  merged back, and `country` goes through `canonical_country`. It runs in `process_one`, so
+  `candidates` and `candidate_profiles` stay identical.
   The LLM prompt (`cv-json-v5`) states the same rules so the model returns clean values directly.
+- `canonical_country` (`app/extraction.py`) is the only country mapping: `clean_profile` (both
+  collections) and the `country=` filter use it. Do not add a second table or normalize in a
+  projection — when `candidates` kept the CV's `Maroc` and only `candidate_profiles` stored
+  `Morocco`, `GET /candidates?country=Morocco` silently returned nothing. Unknown values pass
+  through unchanged; a country is never guessed from a city.
 - `scripts/extract_candidates.py --force` refreshes every `done` document (it excludes the ids it
   already handled); it does not stop after the first one.
 - The worker does not hot-reload. After changing `app/` or `scripts/`, restart
@@ -120,4 +157,10 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   `rh_rating` (0–10) on `candidates` only; the profile GET returns them from there.
   `DELETE /candidates/{document_id}` is a soft remove: `archived`/`archived_at` on all three
   records, PDF and `.md` copies moved to `archive/`; archived docs are skipped by list/profile,
-  the worker and backfill. Schema and indexes: `docs/database.md`.
+  the worker and backfill. `DELETE /candidates/{document_id}/erase` is the hard path and works on
+  archived rows too: delete `documents`, `candidates`, `candidate_profiles`, their `workflow_logs`,
+  and unlink `storage_ref`, `md_backup_ref`, `md_storage_ref`, `data/uploads/<sha>.pdf`,
+  `extracted_md/<sha>.md` and `archive/<sha>.pdf|.md`. Do not add a timer that purges
+  `retention_until` (`created_at + RETENTION_DAYS`, default 730) — deletion stays explicit.
+  `/workflow/logs` + `/workflow/stats` (`app/routers/workflow.py`) read the log; `_id` is never
+  serialized. Schema and indexes: `docs/database.md`.

@@ -5,10 +5,14 @@ from pathlib import Path
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app import config
+from app.auth import require_roles
 from app.db import get_db
+from app.dedupe import duplicate_marker
+from app.extraction import canonical_country
+from app.masking import mask_email, scrub_text
 from app.models import (
     CVProfile,
     CandidateListItem,
@@ -16,10 +20,14 @@ from app.models import (
     Experience,
     FavoriteUpdate,
     Location,
+    NLQuery,
     ProfileUpdate,
     RHFeedbackUpdate,
 )
+from app.models import DocumentStatus
+from app.nl_filters import parse_query
 from app.profiles import build_candidate_profile
+from app.workflow_log import record
 
 router = APIRouter(prefix="/candidates", tags=["candidates"])
 
@@ -35,17 +43,18 @@ def _oid(document_id: str) -> ObjectId:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "candidate not found")
 
 
-def _to_list_item(doc: dict) -> CandidateListItem:
+def _to_list_item(doc: dict, mask: bool = False) -> CandidateListItem:
     return CandidateListItem(
         id=str(doc["_id"]),
         document_id=str(doc["document_id"]),
         full_name=doc.get("full_name"),
-        email=doc.get("email"),
+        email=mask_email(doc.get("email")) if mask else doc.get("email"),
         location=doc.get("location"),
         skills=doc.get("skills", []),
         experiences=[Experience.model_validate(e) for e in doc.get("experiences", [])],
         extraction_model=doc.get("extraction_model"),
         favorite=doc.get("favorite", False),
+        duplicate_of=doc.get("duplicate_of"),
         quality_score=(doc.get("quality") or {}).get("score"),
     )
 
@@ -82,22 +91,17 @@ def _filter_query(
     imported_to: date | None,
     favorite: bool | None,
     archived: bool | None,
+    include_email: bool = True,
 ) -> dict:
     """One AND-ed clause per criterion; every text match is case-insensitive and partial."""
     clauses: list[dict] = []
     if q and q.strip():
         pattern = _rx(q)
-        clauses.append(
-            {
-                "$or": [
-                    {"full_name": pattern},
-                    {"email": pattern},
-                    {"skills": pattern},
-                    {"experiences.title": pattern},
-                    {"experiences.company": pattern},
-                ]
-            }
-        )
+        fields = [{"full_name": pattern}, {"skills": pattern},
+                  {"experiences.title": pattern}, {"experiences.company": pattern}]
+        if include_email:
+            fields.append({"email": pattern})
+        clauses.append({"$or": fields})
     if name:
         clauses.append({"full_name": _rx(name)})
     if email:
@@ -127,7 +131,8 @@ def _filter_query(
         pattern = _rx(city)
         clauses.append({"$or": [{"city": pattern}, {"location": pattern}]})
     if country:
-        pattern = _rx(country)
+        # Search the canonical spelling, or "Maroc" would miss every record stored as "Morocco".
+        pattern = _rx(canonical_country(country))
         clauses.append({"$or": [{"country": pattern}, {"location": pattern}]})
     if summary:
         clauses.append({"summary": _rx(summary)})
@@ -168,8 +173,26 @@ def _filter_query(
     return query
 
 
+@router.post("/parse-filters")
+async def parse_filters(payload: NLQuery, request: Request) -> dict:
+    """Turn one sentence into filter values only; the caller reviews them, then calls `GET /candidates`."""
+    if not config.LLM_ENABLED:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "natural-language search needs an LLM: set LLM_ENABLED=true",
+        )
+    try:
+        filters = await parse_query(payload.query)
+    except Exception as exc:  # the provider error already carries the status and body
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)[:300])
+    if request.state.role == "guest":
+        filters = {key: value for key, value in filters.items() if key not in {"email", "phone"}}
+    return {"filters": filters}
+
+
 @router.get("", response_model=CandidateListResponse)
 async def list_candidates(
+    request: Request,
     q: str | None = Query(default=None),
     name: str | None = Query(default=None),
     email: str | None = Query(default=None),
@@ -199,6 +222,10 @@ async def list_candidates(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=5, ge=1, le=100),
 ) -> CandidateListResponse:
+    guest = request.state.role == "guest"
+    if guest and (email or phone):
+        # Masked output is pointless if the filter answers "does this address exist?".
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Contact filters are not available to guests")
     query = _filter_query(
         q=q,
         name=name,
@@ -226,6 +253,7 @@ async def list_candidates(
         imported_to=imported_to,
         favorite=favorite,
         archived=archived,
+        include_email=not guest,
     )
     col = get_db().candidates
     total = await col.count_documents(query)
@@ -237,7 +265,7 @@ async def list_candidates(
         .to_list(length=page_size)
     )
     return CandidateListResponse(
-        items=[_to_list_item(doc) for doc in docs],
+        items=[_to_list_item(doc, mask=guest) for doc in docs],
         total=total,
         page=page,
         page_size=page_size,
@@ -245,7 +273,7 @@ async def list_candidates(
 
 
 @router.get("/{document_id}/profile")
-async def get_candidate_profile(document_id: str) -> dict:
+async def get_candidate_profile(document_id: str, request: Request) -> dict:
     oid = _oid(document_id)
     db = get_db()
     doc = await db.candidate_profiles.find_one(
@@ -255,6 +283,21 @@ async def get_candidate_profile(document_id: str) -> dict:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "profile not found")
     candidate = await db.candidates.find_one({"document_id": oid, "archived": {"$ne": True}}) or {}
     contact = doc.get("contact") or {}
+    guest = request.state.role == "guest"
+    work_experience = doc.get("work_experience", [])
+    summary = doc.get("summary")
+    if guest:
+        # Structured masking is useless if the CV text repeats the email or phone.
+        summary = scrub_text(summary)
+        work_experience = [
+            {
+                **job,
+                "responsibilities": [
+                    scrub_text(item) for item in job.get("responsibilities") or []
+                ],
+            }
+            for job in work_experience
+        ]
     # Phone and date of birth stay out of the API; the UI needs only the normalized profile view.
     return {
         "document_id": str(doc["document_id"]),
@@ -262,12 +305,12 @@ async def get_candidate_profile(document_id: str) -> dict:
         "first_name": doc.get("first_name"),
         "last_name": doc.get("last_name"),
         "contact": {
-            "email": contact.get("email"),
+            "email": mask_email(contact.get("email")) if guest else contact.get("email"),
             "location": contact.get("location"),
         },
-        "work_experience": doc.get("work_experience", []),
+        "work_experience": work_experience,
         "skills": doc.get("skills", []),
-        "summary": doc.get("summary"),
+        "summary": summary,
         "links": doc.get("links", []),
         "education": doc.get("education", []),
         "certifications": doc.get("certifications", []),
@@ -291,8 +334,8 @@ def _location_text(location: Location | None) -> str | None:
     return ", ".join(part for part in (location.city, location.country) if part) or None
 
 
-@router.put("/{document_id}/profile")
-async def update_candidate_profile(document_id: str, update: ProfileUpdate) -> dict:
+@router.put("/{document_id}/profile", dependencies=[Depends(require_roles("admin", "recruiter"))])
+async def update_candidate_profile(document_id: str, update: ProfileUpdate, request: Request) -> dict:
     """Edit the reduced profile view in place, keeping both collections in sync."""
     oid = _oid(document_id)
     db = get_db()
@@ -345,9 +388,10 @@ async def update_candidate_profile(document_id: str, update: ProfileUpdate) -> d
         }
     )
     now = _now()
+    dedupe = await duplicate_marker(db, oid, merged.email, merged.phone)
     await db.candidates.update_one(
         {"_id": candidate["_id"]},
-        {"$set": {**merged.model_dump(mode="json"), "updated_at": now}},
+        {"$set": {**merged.model_dump(mode="json"), "updated_at": now, **dedupe}},
     )
     meta = profile_doc.get("metadata") or {}
     projected = build_candidate_profile(
@@ -360,10 +404,10 @@ async def update_candidate_profile(document_id: str, update: ProfileUpdate) -> d
         {"_id": profile_doc["_id"]},
         {"$set": {**projected, "updated_at": now}},
     )
-    return await get_candidate_profile(document_id)
+    return await get_candidate_profile(document_id, request)
 
 
-@router.patch("/{document_id}/favorite")
+@router.patch("/{document_id}/favorite", dependencies=[Depends(require_roles("admin", "recruiter"))])
 async def set_favorite(document_id: str, update: FavoriteUpdate) -> dict:
     oid = _oid(document_id)
     result = await get_db().candidates.update_one(
@@ -377,7 +421,7 @@ async def set_favorite(document_id: str, update: FavoriteUpdate) -> dict:
     return {"document_id": document_id, "favorite": update.favorite}
 
 
-@router.patch("/{document_id}/feedback")
+@router.patch("/{document_id}/feedback", dependencies=[Depends(require_roles("admin", "recruiter"))])
 async def set_rh_feedback(document_id: str, update: RHFeedbackUpdate) -> dict:
     """Store the RH's own notes and rating on the candidate record only."""
     oid = _oid(document_id)
@@ -420,7 +464,66 @@ def _move_to_archive(doc: dict | None, directory: Path) -> None:
             path.replace(directory / path.name)
 
 
-@router.delete("/{document_id}")
+def _erase_files(doc: dict | None) -> None:
+    """Hard remove every copy of the PDF/markdown; archive moved them, so check archive too."""
+    if doc is None:
+        return
+    paths: list[Path] = []
+    for key in ("storage_ref", "md_backup_ref", "md_storage_ref"):
+        if doc.get(key):
+            paths.append(Path(doc[key]))
+    sha = doc.get("sha256")
+    if sha:
+        paths += [
+            Path(config.UPLOAD_DIR) / f"{sha}.pdf",
+            Path(config.MD_BACKUP_DIR) / f"{sha}.md",
+            Path(config.ARCHIVE_DIR) / f"{sha}.pdf",
+            Path(config.ARCHIVE_DIR) / f"{sha}.md",
+        ]
+    for path in paths:
+        path.unlink(missing_ok=True)
+
+
+@router.post("/{document_id}/reextract", dependencies=[Depends(require_roles("admin", "recruiter"))])
+async def reextract_candidate(document_id: str) -> dict:
+    """Queue a fresh conversion+extraction from the stored PDF.
+
+    RH feedback (favorite, note, rating) lives outside `CVProfile` and survives; edits made through
+    `PUT /profile` are replaced, which is what the UI warns about. The work runs in the worker, never
+    in this handler.
+    """
+    oid = _oid(document_id)
+    db = get_db()
+    doc = await db.documents.find_one({"_id": oid, "archived": {"$ne": True}})
+    if doc is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "candidate not found")
+    if doc.get("status") in {DocumentStatus.queued.value, DocumentStatus.converting.value}:
+        raise HTTPException(status.HTTP_409_CONFLICT, "document is already queued")
+    now = _now()
+    await db.documents.update_one(
+        {"_id": oid},
+        {
+            "$set": {
+                "status": DocumentStatus.queued.value,
+                "reextract": True,
+                "error": None,
+                "updated_at": now,
+            }
+        },
+    )
+    await record(
+        db,
+        {**doc, "steps": doc.get("steps") or {}},
+        "queued",
+        "done",
+        pipeline="api",
+        at=now,
+        reason="reextract",
+    )
+    return {"document_id": document_id, "status": DocumentStatus.queued.value}
+
+
+@router.delete("/{document_id}", dependencies=[Depends(require_roles("admin", "recruiter"))])
 async def archive_candidate(document_id: str) -> dict:
     """Soft remove: keep the records, move the PDF and .md files to archive/."""
     oid = _oid(document_id)
@@ -437,3 +540,23 @@ async def archive_candidate(document_id: str) -> dict:
     if doc is not None:
         await db.documents.update_one({"_id": oid}, {"$set": fields})
     return {"document_id": document_id, "archived": True}
+
+
+@router.delete("/{document_id}/erase", dependencies=[Depends(require_roles("admin"))])
+async def erase_candidate(document_id: str) -> dict:
+    """Hard delete, including archived records: nothing keeps the CV text afterwards.
+
+    Archive is reversible and keeps the files; erasure is the GDPR path and is not.
+    """
+    oid = _oid(document_id)
+    db = get_db()
+    doc = await db.documents.find_one({"_id": oid})
+    candidate = await db.candidates.find_one({"document_id": oid})
+    if doc is None and candidate is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "candidate not found")
+    await asyncio.to_thread(_erase_files, doc)
+    await db.candidates.delete_many({"document_id": oid})
+    await db.candidate_profiles.delete_many({"document_id": oid})
+    await db.workflow_logs.delete_many({"document_id": oid})
+    await db.documents.delete_one({"_id": oid})
+    return {"document_id": document_id, "erased": True}

@@ -15,6 +15,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type DocumentResponse, listDocuments } from "@/lib/documents";
+import { useSession } from "@/components/app-shell";
 
 function StatusBadge({ doc }: { doc: DocumentResponse }) {
   const variant =
@@ -38,6 +39,7 @@ function StatusBadge({ doc }: { doc: DocumentResponse }) {
 }
 
 export function DocumentsTable() {
+  const canEdit = (useSession()?.role ?? "guest") !== "guest";
   const [docs, setDocs] = React.useState<DocumentResponse[]>([]);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -85,11 +87,12 @@ export function DocumentsTable() {
           <Table className="table-fixed">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[36%]">File</TableHead>
-                <TableHead className="w-[22%]">Status</TableHead>
-                <TableHead className="w-[12%]">Tokens</TableHead>
-                <TableHead className="w-[20%]">ID</TableHead>
-                <TableHead className="w-[10%]">Actions</TableHead>
+                <TableHead className="w-[30%]">File</TableHead>
+                <TableHead className="w-[18%]">Status</TableHead>
+                <TableHead className="w-[10%]">Tokens</TableHead>
+                <TableHead className="w-[16%]">Retained until</TableHead>
+                <TableHead className="w-[18%]">ID</TableHead>
+                <TableHead className="w-[8%]">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -99,13 +102,14 @@ export function DocumentsTable() {
                     <TableCell><Skeleton className="h-5 w-full max-w-[180px]" /></TableCell>
                     <TableCell><Skeleton className="h-5 w-full max-w-[100px]" /></TableCell>
                     <TableCell><Skeleton className="h-5 w-full max-w-[60px]" /></TableCell>
+                    <TableCell><Skeleton className="h-5 w-full max-w-[90px]" /></TableCell>
                     <TableCell><Skeleton className="h-5 w-full max-w-[140px]" /></TableCell>
                     <TableCell><Skeleton className="size-7" /></TableCell>
                   </TableRow>
                 ))
               ) : docs.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
                     No documents yet. Use Upload to add one.
                   </TableCell>
                 </TableRow>
@@ -115,19 +119,26 @@ export function DocumentsTable() {
                     <TableCell className="font-medium">{doc.original_filename ?? "—"}</TableCell>
                     <TableCell><StatusBadge doc={doc} /></TableCell>
                     <TableCell>{doc.tokens_used}</TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {doc.retention_until ? new Date(doc.retention_until).toLocaleDateString() : "—"}
+                    </TableCell>
                     <TableCell className="truncate font-mono text-xs text-muted-foreground" title={doc.id}>
                       {doc.id}
                     </TableCell>
                     <TableCell>
-                      <a
-                        className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
-                        href={`/api/documents/${encodeURIComponent(doc.id)}/download`}
-                        download
-                        aria-label={`Download ${doc.original_filename ?? "PDF"}`}
-                        title="Download PDF"
-                      >
-                        <DownloadIcon />
-                      </a>
+                      {canEdit ? (
+                        <a
+                          className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
+                          href={`/api/documents/${encodeURIComponent(doc.id)}/download`}
+                          download
+                          aria-label={`Download ${doc.original_filename ?? "PDF"}`}
+                          title="Download PDF"
+                        >
+                          <DownloadIcon />
+                        </a>
+                      ) : (
+                        <span className="text-muted-foreground text-xs">Hidden</span>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))

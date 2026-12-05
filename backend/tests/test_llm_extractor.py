@@ -130,6 +130,15 @@ class _FailingExtractor:
         raise RuntimeError("provider down")
 
 
+class _BrokenPayloadExtractor:
+    model = "llm-model"
+    prompt_version = "v2"
+
+    async def extract(self, markdown: str) -> CVProfile:
+        # A JSON/validation error quotes the model's reply, i.e. CV text: it must never be logged.
+        raise ValueError("Invalid JSON: Jane Doe jane@example.com")
+
+
 class _LocalExtractor:
     model = "local-markdown-v1"
     prompt_version = "v1"
@@ -146,6 +155,41 @@ async def test_fallback_reports_extractor_actually_used():
     assert profile.email == "local@example.com"
     assert extractor.model == "local-markdown-v1"
     assert extractor.prompt_version == "v1"
+    assert extractor.used_fallback is True
+
+
+async def test_llm_extractor_retries_a_transient_status(monkeypatch):
+    """402/429 clear on their own; one retry must not send the CV to the offline parser."""
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"}, text="busy")
+        return _reply('{"email":"jane@example.com"}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        profile = await LLMCVExtractor(client=client).extract("cv text")
+
+    assert profile.email == "jane@example.com"
+    assert len(calls) == 2
+
+
+async def test_llm_extractor_error_carries_status_and_body(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(config, "LLM_MODEL", "some/model")
+    calls = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(400, text='{"error":{"message":"bad schema"}}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(RuntimeError, match=r"HTTP 400.*bad schema"):
+            await LLMCVExtractor(client=client).extract("cv text")
+
+    assert len(calls) == 1  # a 400 is permanent: retrying it only wastes tokens
 
 
 async def test_build_extractor_respects_llm_toggle(monkeypatch, caplog):
@@ -159,7 +203,16 @@ async def test_build_extractor_respects_llm_toggle(monkeypatch, caplog):
         assert isinstance(extractor, FallbackExtractor)
         with caplog.at_level("WARNING"):
             await extractor.extract("cv text")
-        assert "provider down" not in caplog.text
+        # The HTTP status + provider body is logged so an outage is diagnosable.
+        assert "provider down" in caplog.text
         assert "LLM extraction failed" in caplog.text
     finally:
         await extractor.aclose()
+
+    # A parse/validation error embeds the model's reply (CV text), so only its type is logged.
+    caplog.clear()
+    extractor = FallbackExtractor(_BrokenPayloadExtractor(), _LocalExtractor())
+    with caplog.at_level("WARNING"):
+        await extractor.extract("cv text")
+    assert "jane@example.com" not in caplog.text
+    assert "ValueError" in caplog.text

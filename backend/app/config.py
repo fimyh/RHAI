@@ -41,6 +41,8 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 
 MD_BACKUP_DIR = BACKEND_ROOT / os.getenv("MD_BACKUP_DIR", "extracted_md")
 ARCHIVE_DIR = BACKEND_ROOT / os.getenv("ARCHIVE_DIR", "archive")
+# 730 days ≈ 24 months; a plain day count keeps the arithmetic exact (no month-end surprises).
+RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", "730"))
 
 LLM_ENABLED = os.getenv("LLM_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower()
@@ -52,3 +54,8 @@ LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0"))
 PROMPT_VERSION = os.getenv("LLM_PROMPT_VERSION", "cv-json-v5")
+
+# Auth: sign JWTs with this secret. The default is for local dev only -- set AUTH_SECRET in
+# backend/.env before the app leaves localhost; changing it invalidates every session.
+AUTH_SECRET = os.getenv("AUTH_SECRET", "dev-insecure-secret-change-me-please")
+AUTH_TOKEN_TTL_MINUTES = int(os.getenv("AUTH_TOKEN_TTL_MINUTES", "480"))

@@ -26,6 +26,9 @@ log = logging.getLogger("worker")
 IDLE_SLEEP_SECONDS = 1.0
 STALE_AFTER = timedelta(minutes=10)
 SWEEP_INTERVAL_SECONDS = 60.0
+# A crash mid-conversion is retried; a document that kills the worker 3 times becomes `failed`
+# instead of looping forever. `attempts` is incremented on every claim.
+MAX_ATTEMPTS = 3
 
 converter = MarkItDownConverter()
 extractor = build_extractor()
@@ -36,12 +39,31 @@ def _now() -> datetime:
 
 
 async def requeue_stale(db) -> int:
-    """A crash mid-conversion would otherwise leave the document stuck in `converting`."""
-    result = await db.documents.update_many(
+    """A crash mid-conversion would otherwise leave the document stuck in `converting`.
+
+    Past `MAX_ATTEMPTS` the document is marked `failed` instead of requeued: a poison PDF that
+    kills the worker on every attempt must not starve the queue.
+    """
+    now = _now()
+    stale = {
+        "status": DocumentStatus.converting.value,
+        "claimed_at": {"$lt": now - STALE_AFTER},
+    }
+    # Run this first: those documents leave `converting`, so the requeue below cannot see them.
+    dead = await db.documents.update_many(
+        {**stale, "attempts": {"$gte": MAX_ATTEMPTS}},
         {
-            "status": DocumentStatus.converting.value,
-            "claimed_at": {"$lt": _now() - STALE_AFTER},
+            "$set": {
+                "status": DocumentStatus.failed.value,
+                "error": f"max attempts reached ({MAX_ATTEMPTS})",
+                "updated_at": now,
+            }
         },
+    )
+    if dead.modified_count:
+        log.warning("%d document(s) failed after %d attempts", dead.modified_count, MAX_ATTEMPTS)
+    result = await db.documents.update_many(
+        stale,
         {"$set": {"status": DocumentStatus.queued.value}},
     )
     return result.modified_count
@@ -150,7 +172,13 @@ async def process(db, doc: dict) -> None:
     )
 
     if new_status == DocumentStatus.converted:
-        outcome, _ = await extract_one(db, result_doc, extractor, pipeline="worker")
+        refresh = bool(doc.get("reextract"))
+        outcome, _ = await extract_one(
+            db, result_doc, extractor, refresh=refresh, pipeline="worker"
+        )
+        if refresh:
+            # Cleared even when the extraction failed: a retry must not refresh every later run.
+            await db.documents.update_one({"_id": doc["_id"]}, {"$set": {"reextract": False}})
         log.info("%s extraction -> %s", doc["_id"], outcome)
 
 

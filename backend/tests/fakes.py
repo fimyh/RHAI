@@ -175,6 +175,19 @@ class FakeCollection:
                 return FakeResult(modified_count=1)
         return FakeResult(modified_count=0)
 
+    async def delete_one(self, query: dict) -> FakeResult:
+        for index, doc in enumerate(self.docs):
+            if _matches(doc, query):
+                del self.docs[index]
+                return FakeResult(deleted_count=1)
+        return FakeResult(deleted_count=0)
+
+    async def delete_many(self, query: dict) -> FakeResult:
+        kept = [doc for doc in self.docs if not _matches(doc, query)]
+        removed = len(self.docs) - len(kept)
+        self.docs = kept
+        return FakeResult(deleted_count=removed)
+
 
 class FakeDB:
     def __init__(self) -> None:
@@ -182,3 +195,4 @@ class FakeDB:
         self.candidates = FakeCollection()
         self.candidate_profiles = FakeCollection()
         self.workflow_logs = FakeCollection()
+        self.users = FakeCollection()

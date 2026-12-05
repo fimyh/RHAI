@@ -7,9 +7,11 @@ from httpx import ASGITransport, AsyncClient
 from pytest import fixture
 
 from app import config
+from app.auth import hash_password
 from app.converter import looks_scanned
 from app.main import app
-from app.routers import candidates, documents
+from app.routers import auth as auth_router
+from app.routers import candidates, documents, workflow
 from tests.fakes import FakeDB
 
 PDF = b"%PDF-1.4\njohn.doe@example.com\nPython\n"
@@ -20,15 +22,63 @@ def db(monkeypatch):
     fake = FakeDB()
     monkeypatch.setattr(documents, "get_db", lambda: fake)
     monkeypatch.setattr(candidates, "get_db", lambda: fake)
+    monkeypatch.setattr(workflow, "get_db", lambda: fake)
+    monkeypatch.setattr(auth_router, "get_db", lambda: fake)
     return fake
 
 
 @fixture
-async def client(db, tmp_path, monkeypatch):
-    # ASGITransport does not run the lifespan: these tests never touch MongoDB.
+def api_env(db, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "UPLOAD_DIR", tmp_path)
     monkeypatch.setattr(config, "MD_BACKUP_DIR", tmp_path / "extracted_md")
     monkeypatch.setattr(config, "ARCHIVE_DIR", tmp_path / "archive")
+
+
+@fixture
+async def seeded_db(db):
+    await db.users.insert_one(
+        {"username": "tester", "password_hash": hash_password("secret"), "role": "recruiter"}
+    )
+    await db.users.insert_one(
+        {"username": "guest", "password_hash": hash_password("secret"), "role": "guest"}
+    )
+    await db.users.insert_one(
+        {"username": "boss", "password_hash": hash_password("secret"), "role": "admin"}
+    )
+    return db
+
+
+@fixture
+async def client(api_env, seeded_db):
+    # ASGITransport does not run the lifespan: these tests never touch MongoDB.
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        login = await c.post(
+            "/auth/login", json={"username": "tester", "password": "secret"}
+        )
+        assert login.status_code == 200
+        yield c
+
+
+@fixture
+async def guest_client(api_env, seeded_db):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        login = await c.post(
+            "/auth/login", json={"username": "guest", "password": "secret"}
+        )
+        assert login.status_code == 200
+        yield c
+
+
+@fixture
+async def admin_client(api_env, seeded_db):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        login = await c.post("/auth/login", json={"username": "boss", "password": "secret"})
+        assert login.status_code == 200
+        yield c
+
+
+@fixture
+async def anonymous_client(api_env, seeded_db):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
 
@@ -244,6 +294,7 @@ async def test_list_candidates_combines_filters(client, db):
                 "email": "ada@example.com",
                 "phone": "+212600000000",
                 "city": "Casablanca",
+                "country": "Morocco",
                 "skills": ["Python", "JIRA"],
                 "experiences": [{"title": "QA Engineer", "company": "Acme"}],
                 "education": [{"degree": "Master", "institution": "ENSA"}],
@@ -276,6 +327,10 @@ async def test_list_candidates_combines_filters(client, db):
     assert await count(skills=["Python", "JIRA"]) == 1
     assert await count(skills=["Python", "COBOL"]) == 0
     assert await count(city="casa") == 1
+    # Countries are stored in English, so either spelling has to find the same candidate.
+    assert await count(country="Morocco") == 1
+    assert await count(country="maroc") == 1
+    assert await count(country="spain") == 0
     assert await count(role="engineer", language="english") == 1
     assert await count(company="other", min_rating=5) == 0
     assert await count(max_rating=5) == 1
@@ -302,6 +357,42 @@ async def test_list_candidates_filters_archived(client, db):
     assert body["total"] == 1
     assert body["items"][0]["full_name"] == "Archived"
     assert (await client.get("/candidates?archived=false")).json()["total"] == 1
+
+
+async def test_parse_filters_refuses_without_an_llm(client, monkeypatch):
+    monkeypatch.setattr(config, "LLM_ENABLED", False)
+    response = await client.post("/candidates/parse-filters", json={"query": "QA in Casablanca"})
+    assert response.status_code == 503
+    assert "LLM_ENABLED" in response.json()["detail"]
+
+
+async def test_parse_filters_returns_only_editable_values(client, monkeypatch):
+    monkeypatch.setattr(config, "LLM_ENABLED", True)
+
+    async def fake(query):
+        return {"country": "Morocco", "skills": ["ISTQB"]}
+
+    monkeypatch.setattr(candidates, "parse_query", fake)
+    response = await client.post("/candidates/parse-filters", json={"query": "ISTQB in Morocco"})
+    assert response.status_code == 200
+    assert response.json() == {"filters": {"country": "Morocco", "skills": ["ISTQB"]}}
+
+
+async def test_reextract_requeues_the_document(client, db):
+    oid = ObjectId()
+    await db.documents.insert_one({"_id": oid, "status": "done", "sha256": "abc"})
+
+    response = await client.post(f"/candidates/{oid}/reextract")
+
+    assert response.status_code == 200
+    stored = await db.documents.find_one({"_id": oid})
+    assert stored["status"] == "queued"
+    assert stored["reextract"] is True
+
+
+async def test_reextract_refuses_an_unknown_document(client):
+    response = await client.post(f"/candidates/{ObjectId()}/reextract")
+    assert response.status_code == 404
 
 
 async def test_favorite_persists_and_is_listed(client, db):
@@ -437,3 +528,243 @@ async def test_archive_candidate_moves_files_and_hides_records(client, db, tmp_p
     assert db.documents.docs[0]["archived"] is True
     assert (await client.get("/candidates")).json()["total"] == 0
     assert (await client.get(f"/candidates/{doc_id}/profile")).status_code == 404
+
+
+async def test_workflow_stats_counts_documents_candidates_and_durations(client, db):
+    now = datetime.now(UTC)
+    await db.documents.insert_one({"status": "done", "created_at": now})
+    await db.documents.insert_one({"status": "done", "created_at": now})
+    await db.documents.insert_one({"status": "needs_ocr", "created_at": now})
+    await db.documents.insert_one({"status": "done", "created_at": now, "archived": True})
+    await db.candidates.insert_one({"full_name": "Jane"})
+    await db.workflow_logs.insert_one(
+        {"step": "convert", "status": "done", "duration_ms": 100, "at": now}
+    )
+    await db.workflow_logs.insert_one(
+        {"step": "convert", "status": "done", "duration_ms": 300, "at": now}
+    )
+    await db.workflow_logs.insert_one(
+        {"step": "extract", "status": "failed", "duration_ms": None, "at": now, "error": "boom"}
+    )
+
+    body = (await client.get("/workflow/stats")).json()
+
+    assert body["documents"]["total"] == 3  # archived docs stay out
+    assert body["documents"]["by_status"]["done"] == 2
+    assert body["candidates"] == 1
+    assert body["events"] == 3
+    assert body["failures"] == 1
+    assert body["avg_duration_ms"] == {"convert": 200}
+
+
+async def test_workflow_logs_filter_by_document_newest_first(client, db):
+    oid = ObjectId()
+    other = ObjectId()
+    older = datetime(2026, 1, 1, tzinfo=UTC)
+    newer = datetime(2026, 1, 2, tzinfo=UTC)
+    await db.workflow_logs.insert_one(
+        {"document_id": oid, "pipeline": "worker", "step": "convert", "status": "done", "at": older}
+    )
+    await db.workflow_logs.insert_one(
+        {"document_id": oid, "pipeline": "worker", "step": "extract", "status": "done", "at": newer}
+    )
+    await db.workflow_logs.insert_one(
+        {"document_id": other, "pipeline": "api", "step": "queued", "status": "done", "at": newer}
+    )
+
+    logs = (await client.get(f"/workflow/logs?document_id={oid}")).json()
+
+    assert [entry["step"] for entry in logs] == ["extract", "convert"]
+    assert logs[0]["document_id"] == str(oid)
+    assert "_id" not in logs[0]
+    assert (await client.get("/workflow/logs")).json().__len__() == 3
+    assert (await client.get("/workflow/logs?document_id=nope")).status_code == 404
+
+
+async def test_upload_sets_a_retention_deadline(client, db):
+    body = (await _upload(client)).json()
+
+    retention = datetime.fromisoformat(body["retention_until"]).replace(tzinfo=UTC)
+    created = db.documents.docs[0]["created_at"]
+    assert (retention - created).days == config.RETENTION_DAYS
+
+
+async def test_erase_candidate_leaves_no_record_or_cv_file(admin_client, db, tmp_path):
+    created = (await _upload(admin_client)).json()
+    doc_id = created["id"]
+    oid = ObjectId(doc_id)
+    sha = db.documents.docs[0]["sha256"]
+    upload_pdf = Path(db.documents.docs[0]["storage_ref"])
+
+    md_backup = Path(config.MD_BACKUP_DIR) / f"{sha}.md"
+    md_backup.parent.mkdir(parents=True, exist_ok=True)
+    md_backup.write_text("cv text", encoding="utf-8")
+    batch_md = tmp_path / "markdown" / f"{sha}.md"
+    batch_md.parent.mkdir(parents=True, exist_ok=True)
+    batch_md.write_text("cv text", encoding="utf-8")
+    archived_pdf = Path(config.ARCHIVE_DIR) / f"{sha}.pdf"
+    archived_pdf.parent.mkdir(parents=True, exist_ok=True)
+    archived_pdf.write_bytes(PDF)
+
+    await db.documents.update_one(
+        {"_id": oid},
+        {"$set": {"md_backup_ref": str(md_backup), "md_storage_ref": str(batch_md)}},
+    )
+    await db.candidates.insert_one({"document_id": oid, "archived": True})
+    await db.candidate_profiles.insert_one({"document_id": oid, "archived": True})
+    await db.workflow_logs.insert_one(
+        {"document_id": oid, "pipeline": "worker", "step": "convert", "status": "done"}
+    )
+
+    response = await admin_client.delete(f"/candidates/{doc_id}/erase")
+
+    assert response.status_code == 200
+    assert response.json() == {"document_id": doc_id, "erased": True}
+    assert db.documents.docs == []
+    assert db.candidates.docs == []
+    assert db.candidate_profiles.docs == []
+    assert db.workflow_logs.docs == []
+    assert not upload_pdf.exists()
+    assert not md_backup.exists()
+    assert not batch_md.exists()
+    assert not archived_pdf.exists()
+
+
+async def test_erase_unknown_candidate_is_404(admin_client):
+    assert (await admin_client.delete(f"/candidates/{ObjectId()}/erase")).status_code == 404
+    assert (await admin_client.delete("/candidates/nope/erase")).status_code == 404
+
+
+async def test_requires_auth(anonymous_client):
+    response = await anonymous_client.get("/documents")
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Not authenticated"}
+
+
+async def test_health_stays_public(anonymous_client):
+    assert (await anonymous_client.get("/health")).status_code == 200
+
+
+async def test_login_rejects_wrong_password(anonymous_client):
+    response = await anonymous_client.post(
+        "/auth/login", json={"username": "tester", "password": "wrong"}
+    )
+    assert response.status_code == 401
+
+
+async def test_login_me_and_logout(anonymous_client):
+    login = await anonymous_client.post(
+        "/auth/login", json={"username": "tester", "password": "secret"}
+    )
+    assert login.status_code == 200
+    assert login.json() == {"username": "tester", "role": "recruiter"}
+    assert login.cookies["rhai_session"]
+
+    assert (await anonymous_client.get("/auth/me")).json() == {
+        "username": "tester",
+        "role": "recruiter",
+    }
+
+    assert (await anonymous_client.post("/auth/logout")).status_code == 200
+    assert (await anonymous_client.get("/auth/me")).status_code == 401
+
+
+async def test_bearer_token_also_authenticates(anonymous_client):
+    login = await anonymous_client.post(
+        "/auth/login", json={"username": "tester", "password": "secret"}
+    )
+    token = login.cookies["rhai_session"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as bare:
+        response = await bare.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert response.json() == {"username": "tester", "role": "recruiter"}
+
+
+async def test_guest_sees_masked_contact_details(guest_client, db):
+    document_id = ObjectId()
+    await db.candidates.insert_one(
+        {
+            "document_id": document_id,
+            "full_name": "Jane Doe",
+            "email": "jane.doe@example.com",
+            "experiences": [],
+        }
+    )
+    await db.candidate_profiles.insert_one(
+        {
+            "document_id": document_id,
+            "full_name": "Jane Doe",
+            "contact": {"email": "jane.doe@example.com", "phone": "+212610061591"},
+            "summary": "Reach me at jane.doe@example.com or +212 6 10 06 15 91",
+            "work_experience": [
+                {"job_title": "Dev", "company": "Acme", "responsibilities": ["Call 0610061591"]}
+            ],
+        }
+    )
+
+    listing = (await guest_client.get("/candidates")).json()
+    assert listing["items"][0]["email"] == "j***@***.com"
+
+    profile = (await guest_client.get(f"/candidates/{document_id}/profile")).json()
+    assert profile["contact"]["email"] == "j***@***.com"
+    assert "+212610061591" not in str(profile)
+    assert "jane.doe@example.com" not in str(profile)
+    assert "0610061591" not in str(profile)
+
+
+async def test_recruiter_sees_real_contact_details(client, db):
+    document_id = ObjectId()
+    await db.candidates.insert_one(
+        {
+            "document_id": document_id,
+            "full_name": "Jane Doe",
+            "email": "jane.doe@example.com",
+            "experiences": [],
+        }
+    )
+    listing = (await client.get("/candidates")).json()
+    assert listing["items"][0]["email"] == "jane.doe@example.com"
+
+
+async def test_guest_cannot_probe_contact_filters(guest_client, db):
+    await db.candidates.insert_one({"document_id": "1", "email": "jane@x.com", "experiences": []})
+    assert (await guest_client.get("/candidates?email=jane")).status_code == 403
+    assert (await guest_client.get("/candidates?phone=0610")).status_code == 403
+    # `q` must not match the email either.
+    assert (await guest_client.get("/candidates?q=jane@x.com")).json()["total"] == 0
+
+
+async def test_guest_is_read_only(guest_client, db):
+    document_id = ObjectId()
+    await db.candidates.insert_one(
+        {"document_id": document_id, "full_name": "Jane", "experiences": []}
+    )
+    assert (await _upload(guest_client)).status_code == 403
+    assert (
+        await guest_client.put(f"/candidates/{document_id}/profile", json={})
+    ).status_code == 403
+    assert (
+        await guest_client.patch(
+            f"/candidates/{document_id}/favorite", json={"favorite": True}
+        )
+    ).status_code == 403
+    assert (await guest_client.delete(f"/candidates/{document_id}")).status_code == 403
+    assert (await guest_client.delete(f"/candidates/{document_id}/erase")).status_code == 403
+
+
+async def test_guest_cannot_download_the_pdf(guest_client, db, tmp_path):
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(PDF)
+    doc = await db.documents.insert_one(
+        {"status": "done", "original_filename": "jane-doe.pdf", "storage_ref": str(pdf)}
+    )
+    response = await guest_client.get(f"/documents/{doc.inserted_id}/download")
+    assert response.status_code == 403
+    listing = (await guest_client.get("/documents")).json()
+    assert listing[0]["original_filename"] is None
+
+
+async def test_only_admin_can_erase(guest_client, client, admin_client, db):
+    document_id = ObjectId()
+    await db.candidates.insert_one({"document_id": document_id, "experiences": []})
+    assert (await client.delete(f"/candidates/{document_id}/erase")).status_code == 403
+    assert (await admin_client.delete(f"/candidates/{document_id}/erase")).status_code == 200

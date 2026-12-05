@@ -9,7 +9,8 @@ extraction to `candidates` plus the richer `candidate_profiles` collection all w
 worker. Ollama is the default provider, OpenRouter is switchable by env, and a failed LLM call falls
 back to the offline parser. `needs_ocr` documents are left alone (no OCR). The API also serves
 document listing/download, paginated candidate search (including archived records), reduced-profile
-read/edit, favorites, RH feedback and soft-archive; there is no auth or CI yet.
+read/edit, favorites, RH feedback and soft-archive; JWT-cookie auth with `admin`/`recruiter`/`guest`
+roles and CI exist (guest is read-only and PII-masked).
 
 ## Stack
 
@@ -20,6 +21,7 @@ read/edit, favorites, RH feedback and soft-archive; there is no auth or CI yet.
 | Database | MongoDB, PyMongo 4.20.2 `AsyncMongoClient` — Motor is deprecated, do not use it |
 | PDF → markdown | `markitdown[pdf]` 0.1.9 (pdfminer.six 20260107 installed) |
 | Extraction | LLM over OpenAI-compatible `/chat/completions` via httpx 0.28.1 (Ollama / OpenRouter), JSON validated into `CVProfile`; offline parser fallback |
+| Auth | PyJWT 2.15 (HS256), PBKDF2 password hashes (stdlib), HttpOnly cookie |
 | Tests | pytest 9.2.0, pytest-asyncio 1.5.0, httpx 0.28.1 (ASGITransport + mocked LLM) |
 | Dev launchers | Windows `.bat` scripts + local MongoDB install, no Docker |
 | Lockfile | `uv.lock` |
@@ -90,6 +92,7 @@ Copy `.env.example` to `.env` and fill in what you need. `app/config.py` loads `
 | `MAX_UPLOAD_BYTES` | `10485760` (10 MiB) | Upload cap |
 | `MD_BACKUP_DIR` | `extracted_md` | `.md` backup dir, relative to `backend/` |
 | `ARCHIVE_DIR` | `archive` | Where soft-removed PDFs and `.md` files are moved, relative to `backend/` |
+| `RETENTION_DAYS` | `730` (≈24 months) | `documents.retention_until` set at upload; nothing auto-purges |
 | `LLM_ENABLED` | `false` | Set `true` to use the LLM extractor; otherwise the offline parser runs |
 | `LLM_PROVIDER` | `ollama` | `ollama` or `openrouter` |
 | `LLM_MODEL` | `llama3.1` | Model name sent to the provider |
@@ -127,9 +130,10 @@ frontend windows to stop.
 | `..\start.bat` | Full local dev stack, including frontend |
 | `uv run uvicorn app.main:app --reload` | API only |
 | `uv run python -m app.worker` | Worker: convert → extract → store candidate |
-| `uv run pytest` | Full suite (61 tests); no Mongo needed |
+| `uv run pytest` | Full suite (110 tests); no Mongo needed |
 | `uv run pytest tests/test_converter.py` | One file |
 | `uv run pytest tests/test_api.py::test_health` | One test |
+| `uv run python -m scripts.create_user <user> <password> [--role admin\|recruiter\|guest]` | Create or reset a login; needs Mongo |
 | `uv run python -m scripts.seed` | 100 dummy candidates + documents; needs Mongo |
 | `uv run python -m scripts.process_pdfs` | Manual: one pass over `data/uploads`; needs Mongo |
 | `uv run python -m scripts.process_pdfs --interval 300` | Scheduled: repeat every 300s until Ctrl+C |
@@ -151,17 +155,27 @@ recorded and the loop continues; each file takes one DB write. No args = one man
 
 | Method | Path | Result |
 |---|---|---|
-| `GET` | `/health` | `200 {"status":"ok"}` |
+| `POST` | `/auth/login` | `{username, password}` → sets the `rhai_session` JWT cookie; `401` on bad credentials |
+| `GET` | `/auth/me` | `{username, role}` for the current cookie/bearer; `401` when unauthenticated |
+| `POST` | `/auth/logout` | Clears the session cookie |
+| `GET` | `/health` | `200 {"status":"ok"}` (public) |
 | `POST` | `/documents` | `202` with `{id, status, ...}` when queued, `200` when the same SHA-256 already exists; `413` over the size cap, `415` if bytes do not start with `%PDF-` |
-| `GET` | `/documents` | Newest 100 active documents |
+| `GET` | `/documents` | Newest 100 active documents, each with `retention_until` |
 | `GET` | `/documents/{id}` | `200` with status and `tokens_used` (LLM total tokens, `0` offline), or `404` for an invalid/unknown ObjectId |
 | `GET` | `/documents/{id}/download` | Streams the stored PDF as an attachment; `404` if the file is missing |
 | `GET` | `/candidates` | Paginated list, every criterion AND-ed: `q,name,email,phone,skills(repeatable = must have all),company,role,school,degree,language,certification,city,country,summary,source_language,extraction_model,judgment,notes,min_rating,max_rating,min_quality,max_quality,imported_from,imported_to,favorite,archived,page,page_size` (built by `_filter_query`; `archived=true` lists soft-removed ones) |
+| `POST` | `/candidates/parse-filters` | `{query}` → `{filters}`: one LLM prompt (`app/nl_filters.py`) proposes those same keys, sanitized; runs no search. `503` when `LLM_ENABLED=false`, `502` on a provider error |
 | `GET` / `PUT` | `/candidates/{document_id}/profile` | Reduced profile view / edit it in place in both collections |
 | `PATCH` | `/candidates/{document_id}/favorite` | `{favorite: bool}`, persisted on the candidate |
 | `PATCH` | `/candidates/{document_id}/feedback` | `{felt_experience, rh_judgment, rh_rating}` (0–10), RH notes on the candidate |
 | `DELETE` | `/candidates/{document_id}` | Soft remove: tag records `archived`, move PDF + `.md` to `archive/` |
+| `DELETE` | `/candidates/{document_id}/erase` | Hard remove: delete all three records + `workflow_logs` and every PDF/markdown copy (upload, `extracted_md/`, batch markdown, `archive/`) |
+| `GET` | `/workflow/logs` | Newest workflow events; `document_id=` filters, `limit=` caps the page (default 50, max 500) |
+| `GET` | `/workflow/stats` | Live counts by document status, active candidates, event/failure totals, average `convert`/`extract` duration |
 | `GET` | `/docs`, `/redoc`, `/openapi.json` | FastAPI-generated docs |
+
+Every route except `/health`, `/auth/login`, `/docs`, `/redoc` and `/openapi.json` requires the
+`rhai_session` cookie (or `Authorization: Bearer <token>`) and answers `401` without it.
 
 Uploads are deduplicated by SHA-256 of the bytes: sending the same PDF again returns the existing
 document. Filename and content-type are not trusted — validation is by magic bytes. Status on the
@@ -207,8 +221,9 @@ POST /documents (202, status=queued, raw PDF saved)
 - OpenRouter requests send `reasoning: {"effort": "none"}`: its models otherwise spend the whole
   token budget thinking and reply with an empty body (the extractor then raises "model returned no
   content" and the offline parser takes over).
-- `candidate_profiles` stores the canonical country in English (`Maroc` → `Morocco`) and
-  `is_current` is always a boolean (a job with an end date is not current).
+- Both collections store the canonical country in English (`Maroc` → `Morocco`) through
+  `canonical_country` in `app/extraction.py` — applied by `clean_profile` on write and by the
+  `country=` filter on read. `is_current` is always a boolean (a job with an end date is not current).
 - Every converted document gets an atomic `extracted_md/<sha256>.md` backup. It is independent of
   extraction success and distinct from the batch-only `data/markdown/<sha256>.md` copy.
 - The offline parser (`local-markdown-v4`, used when `LLM_ENABLED=false`) reads header fields in
@@ -225,31 +240,37 @@ POST /documents (202, status=queued, raw PDF saved)
 
 ## Data
 
-MongoDB database `rhai` (env `MONGO_DB`), four collections:
+MongoDB database `rhai` (env `MONGO_DB`), five collections:
 
 - `documents`: unique `sha256`, status/`claimed_at` queue, `storage_ref`, `markdown`,
   `md_backup_ref`, `md_storage_ref`, `steps` (including `md_backup_saved`), `attempts`, `error`,
   `converter`, timestamps.
 - `candidates`: one per document (`document_id` unique), embedded experiences/education/languages
-  mirroring `CVProfile`. Written by the worker (or the backfill script) after extraction.
+  mirroring `CVProfile` — including the `quality` sub-document (`score`, `verdict`, `gaps`, `flags`)
+  the LLM returns in that same call — plus `favorite`, the RH feedback fields and `archived`. Written
+  by the worker (or the backfill script) after extraction.
 - `candidate_profiles`: one per document (`document_id` unique), richer nested projection from the
   same extraction: name parts, DOB/age/marital status, `contact`, `work_experience`, skills and
   extraction metadata. Built by `app/profiles.py`; no second LLM call.
 - `workflow_logs`: one append-only event per workflow step (`queued`, `converting`, `convert`,
   `md_backup_saved`, `extract`, `candidate_saved`, `profile_saved`, final `status`), with `pipeline`,
   `at`, `duration_ms` and optional error/path/reason for metrics.
+- `users`: login records — unique `username`, PBKDF2 `password_hash`, `role`
+  (`admin`/`recruiter`/`guest`), timestamps.
 
 Indexes created at startup: `documents.sha256` (unique), `documents.{status, created_at}`,
 `candidates.document_id` (unique), `candidates.email`, `candidates.skills`,
 `candidate_profiles.document_id` (unique), `candidate_profiles.contact.email`,
 `candidate_profiles.skills`, `candidate_profiles.work_experience.company`,
-`workflow_logs.{document_id, pipeline, step, at}` (unique), `workflow_logs.{step, status, at}`.
+`workflow_logs.{document_id, pipeline, step, at}` (unique), `workflow_logs.{step, status, at}`,
+`users.username` (unique).
 Full schema and design rationale: `docs/database.md`.
 
 ## Tests
 
-- `uv run pytest` — 61 tests, all passing; no database needed: API/worker/batch/extraction tests patch
-  DB calls to the in-memory `tests/fakes.py`; API tests use `ASGITransport` (lifespan skipped).
+- `uv run pytest` — 110 tests, all passing; no database needed: API/worker/batch/extraction tests patch
+  DB calls to the in-memory `tests/fakes.py`; API tests use `ASGITransport` (lifespan skipped) and the
+  `client` fixture logs in first.
 - `tests/test_converter.py` reads `tests/fixtures/sample.pdf` and asserts extracted content; it
   guards the markitdown → pdfminer/pdfium chain, so assert on content, not exact whitespace.
 - New tests that run the lifespan or call `get_db()` do need MongoDB.
@@ -258,8 +279,11 @@ Full schema and design rationale: `docs/database.md`.
 
 | Path | Role |
 |---|---|
-| `app/main.py` | FastAPI app, `/health`, lifespan creates indexes |
+| `app/main.py` | FastAPI app, `/health`, lifespan creates indexes, auth middleware |
+| `app/auth.py` | PBKDF2 hashing and HS256 JWT helpers |
+| `app/routers/auth.py` | `/auth/login`, `/auth/me`, `/auth/logout` |
 | `app/routers/documents.py` | Upload and status endpoints |
+| `app/routers/workflow.py` | Read-only `/workflow/logs` and `/workflow/stats` over `workflow_logs` |
 | `app/worker.py` | Claims queued docs, converts, extracts and stores the candidate |
 | `app/converter.py` | `DocumentConverter` seam, `MarkItDownConverter`, `looks_scanned()` |
 | `app/extraction.py` | `CVExtractor` seam, factory, offline parser and LLM fallback wrapper |
@@ -294,19 +318,23 @@ Open work, roughly in pipeline order:
 - [x] **LLM extraction:** `LLMCVExtractor` asks Ollama/OpenRouter for JSON, validates it into
       `CVProfile`, writes `candidates` with `extraction_model` / `prompt_version`, and falls back to
       the offline parser. Unknown fields stay `None`.
-- [ ] **`/candidates` endpoint:** read/search candidates. Indexes for `document_id`, `email` and
-      multikey `skills` already exist; candidates are now written by the worker.
+- [x] **`/candidates` endpoint:** paginated list with AND-ed filters (`_filter_query`), server-side
+      favorites, RH feedback, reduced profile GET/PUT, soft-archive and hard erase, plus
+      `POST /candidates/parse-filters` for sentence-to-filter parsing.
 - [ ] **OCR:** handle `needs_ocr` documents (scanned PDFs with no text layer); calibrate
       `looks_scanned()` (200 chars) on real CVs first.
-- [ ] **Retries/backoff:** conversion failures are terminal today (`shortcut:` in `app/worker.py`);
-      add backoff if network steps join the pipeline.
+- [x] **Retry cap:** a stale claim is requeued up to `MAX_ATTEMPTS` (3), then the document becomes
+      `failed` with `error="max attempts reached (3)"` instead of looping.
+- [ ] **Backoff:** no retry delay/backoff config yet; add one if a network step needs queue-level
+      retries (`llm_extractor` already retries transient HTTP statuses in-request).
 - [x] **Worker liveness:** stale `converting` docs are requeued at startup and every 60 seconds; no
       manual restart needed.
 - [x] **Tests:** the suite covers upload/dedupe/size/status, worker claim/requeue/convert/extract/store,
       the batch PDF→MD workflow, offline extraction and mocked LLM calls/fallback with an in-memory DB.
 - [ ] **CI:** run at least `uv run pytest` on push (no workflows exist yet); add lint/typecheck when
       tooling is chosen.
-- [ ] **Auth:** decide and add authentication before exposing the API beyond localhost.
+- [x] **Auth:** JWT cookie (`app/auth.py` + middleware) backed by `users`; roles `admin`/`recruiter`/`guest`, guests read-only and masked by `app/masking.py`, hard erase admin-only.
+      Create logins with `scripts.create_user.py`.
 - [ ] **Project metadata:** replace `description = "Add your description here"` in `pyproject.toml`.
 
 ### Skills needed
@@ -316,11 +344,11 @@ For the items above:
 - **Diagramming / Mermaid** — maintain the `## Project graph` flowchart and the ER diagram in
   `docs/database.md`.
 - **Async Python / concurrency** — worker loop, `asyncio.to_thread`, periodic stale-claim sweeps.
-- **FastAPI + Pydantic v2** — new `/candidates` endpoint and the `CVProfile` extraction contract.
+- **FastAPI + Pydantic v2** — the candidate API and the `CVProfile` extraction contract.
 - **PyMongo async API** — candidate writes and index design; Motor is out.
 - **PDF / OCR** — `markitdown` + pdfminer today; add an OCR step for `needs_ocr` and calibrate
   `looks_scanned()` on real CVs.
 - **LLM integration** — provider SDK (Azure OpenAI / OpenAI / on-prem), structured output into
   `CVProfile`, and prompt-injection hygiene for untrusted CV text.
 - **Testing** — pytest-asyncio, httpx `ASGITransport`, plus Mongo-backed integration tests.
-- **Tooling / ops** — uv + Python 3.14, Windows `.bat` launchers, CI setup and auth design.
+- **Tooling / ops** — uv + Python 3.14, Windows `.bat` launchers, CI setup.

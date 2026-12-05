@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { BrainCircuitIcon } from "lucide-react";
+import { BrainCircuitIcon, RefreshCwIcon } from "lucide-react";
+import { useSession } from "@/components/app-shell";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,7 +21,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
-import type { CandidateProfile } from "@/lib/candidates";
+import { candidateTimeline, type CandidateProfile } from "@/lib/candidates";
 import { completenessBadgeClass, completenessSummary, profileCompleteness, scoreBadgeClass } from "@/lib/candidates";
 import { getCandidateProfile, setCandidateFeedback } from "@/lib/documents";
 
@@ -56,6 +57,10 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
+  const [reDialogOpen, setReDialogOpen] = React.useState(false);
+  const [reBusy, setReBusy] = React.useState(false);
+  const [reMessage, setReMessage] = React.useState<string | null>(null);
+  const canEdit = (useSession()?.role ?? "guest") !== "guest";
 
   React.useEffect(() => {
     setFeltExperience(profile?.felt_experience ?? "");
@@ -85,6 +90,27 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
     }
   };
 
+  const reextract = async () => {
+    setReBusy(true);
+    setReMessage(null);
+    try {
+      const response = await fetch(
+        `/api/candidates/${encodeURIComponent(documentId)}/reextract`,
+        { method: "POST", cache: "no-store" },
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(payload?.detail ?? `Re-extract failed (${response.status})`);
+      }
+      setReMessage("Queued. The worker replaces the extracted fields; your notes and rating stay.");
+      setReDialogOpen(false);
+    } catch (cause) {
+      setReMessage(cause instanceof Error ? cause.message : "Re-extract failed");
+    } finally {
+      setReBusy(false);
+    }
+  };
+
   React.useEffect(() => {
     const controller = new AbortController();
     setProfile(null);
@@ -105,6 +131,7 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
 
   const completeness = profile ? profileCompleteness(profile) : null;
   const assessment = profile?.quality ?? null;
+  const timeline = profile ? candidateTimeline(profile) : [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -148,8 +175,34 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Dialog open={reDialogOpen} onOpenChange={setReDialogOpen}>
+            {canEdit ? (
+              <DialogTrigger render={<Button variant="outline" size="sm" />}>
+                <RefreshCwIcon />
+                Re-extract
+              </DialogTrigger>
+            ) : null}
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>Re-extract this CV?</DialogTitle>
+                <DialogDescription>
+                  The worker re-reads the stored PDF and replaces the extracted fields (name, skills,
+                  experiences, education). Your notes, felt experience and rating are kept; edits
+                  made with the profile editor are lost.
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+                <Button onClick={() => void reextract()} disabled={reBusy}>
+                  {reBusy ? "Queuing…" : "Re-extract"}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
           <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-            <DialogTrigger render={<Button size="sm" />}>Felt experience &amp; RH judgment</DialogTrigger>
+            {canEdit ? (
+              <DialogTrigger render={<Button size="sm" />}>Felt experience &amp; RH judgment</DialogTrigger>
+            ) : null}
             <DialogContent className="sm:max-w-md">
               <DialogHeader>
                 <DialogTitle>Felt experience &amp; RH judgment</DialogTitle>
@@ -266,7 +319,11 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
           </Block>
 
           <Block title="Contact">
-            <p>{display(profile.contact.email)}</p>
+            <p>
+              <span className="select-none blur-[3px]" title="Hidden for guests">
+                {display(profile.contact.email)}
+              </span>
+            </p>
             <p className="text-muted-foreground">{place(profile.contact.location)}</p>
             {profile.first_name || profile.last_name ? (
               <p className="text-muted-foreground mt-1">
@@ -277,6 +334,31 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
 
           <Block title="Summary">
             <p className="whitespace-pre-wrap">{display(profile.summary)}</p>
+          </Block>
+
+          <Block title="Timeline">
+            {timeline.length ? (
+              <ol className="flex flex-col gap-2 border-l pl-4">
+                {timeline.map((entry, index) => (
+                  <li key={`${entry.kind}-${entry.title}-${index}`} className="text-sm">
+                    <span className="text-muted-foreground text-xs">
+                      {[entry.start, entry.end ?? (entry.current ? "Present" : null)]
+                        .filter(Boolean)
+                        .join(" – ") || "undated"}
+                    </span>
+                    <p>
+                      {entry.title}
+                      {entry.subtitle ? (
+                        <span className="text-muted-foreground"> · {entry.subtitle}</span>
+                      ) : null}
+                    </p>
+                    <span className="text-muted-foreground text-xs">{entry.kind}</span>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="text-muted-foreground">Nothing dated yet.</p>
+            )}
           </Block>
 
           <Block title="Work experience">

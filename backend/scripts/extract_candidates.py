@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.db import close, ensure_indexes, get_db
+from app.dedupe import duplicate_marker
 from app.extraction import build_extractor, clean_profile
 from app.md_backup import save_markdown_backup
 from app.models import DocumentStatus
@@ -99,14 +100,22 @@ async def process_one(
         await _finish(db, doc, status, steps, pipeline=pipeline, error=error, **backup_extra)
         return "failed", steps
     steps["extract"] = _step("done")
+    if refresh and existing is not None and getattr(extractor, "used_fallback", False):
+        # A transient LLM error must not replace a real extraction with an offline shell: on a
+        # table CV the offline parser yields 0 skills, and --force would make the corpus worse.
+        steps["extract"] = _step("skipped", reason="llm failed; kept the stored extraction")
+        await _finish(db, doc, DocumentStatus.done, steps, pipeline=pipeline, **backup_extra)
+        return "skipped", steps
     tokens_used = getattr(extractor, "tokens_used", 0)
 
     now = _now()
+    dedupe = await duplicate_marker(db, doc["_id"], profile.email, profile.phone)
     fields = {
         **profile.model_dump(mode="json"),
         "extraction_model": extractor.model,
         "prompt_version": extractor.prompt_version,
         "updated_at": now,
+        **dedupe,
     }
     try:
         if existing is not None:

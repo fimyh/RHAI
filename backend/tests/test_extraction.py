@@ -239,3 +239,12 @@ def test_clean_profile_cleans_skills_and_responsibilities():
 
     assert cleaned.skills == ["JIRA"]
     assert cleaned.experiences[0].responsibilities == ["Rédiger les tests", "Planifier les tests"]
+
+
+def test_clean_profile_canonicalizes_country():
+    # Both collections take country from here, so a CV that said "Maroc" must not be searchable
+    # only as "Maroc". An unknown value stays as it is: never guess a country.
+    assert clean_profile(CVProfile(country="Maroc")).country == "Morocco"
+    assert clean_profile(CVProfile(country=" maroc  ")).country == "Morocco"
+    assert clean_profile(CVProfile(country="Fès")).country == "Fès"
+    assert clean_profile(CVProfile()).country is None

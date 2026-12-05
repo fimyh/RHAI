@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listCompleteness, profileCompleteness } from "./candidates.ts";
+import { candidateTimeline, draftToFilters, listCompleteness, profileCompleteness } from "./candidates.ts";
 import type { CandidateListItem, CandidateProfile } from "./candidates.ts";
 
 const item = {
@@ -55,4 +55,44 @@ test("the profile shape scores the same candidate identically", () => {
     "skills",
     "work experience",
   ]);
+});
+
+test("draftToFilters splits skills and types the numbers", () => {
+  assert.deepEqual(
+    draftToFilters({ skills: "Python, JIRA", min_quality: "7", country: " Morocco ", name: "  " }),
+    { skills: ["Python", "JIRA"], min_quality: 7, country: "Morocco" },
+  );
+});
+
+test("draftToFilters drops a number it cannot read instead of sending NaN", () => {
+  assert.deepEqual(draftToFilters({ min_rating: "high" }), {});
+});
+
+test("candidateTimeline merges work and education, newest start first", () => {
+  const profile = {
+    work_experience: [
+      { job_title: "QA Engineer", company: "Acme", start_date: "2020-01-01", end_date: null, is_current: true },
+      { job_title: "Intern", company: "Beta", start_date: "2017-06-01", end_date: "2017-12-31", is_current: false },
+    ],
+    education: [
+      { degree: "Master", institution: "ENSA", start_date: "2018-09-01", end_date: "2020-06-30" },
+    ],
+  } as unknown as CandidateProfile;
+
+  assert.deepEqual(
+    candidateTimeline(profile).map((entry) => `${entry.kind}:${entry.title}`),
+    ["experience:QA Engineer", "education:Master", "experience:Intern"],
+  );
+});
+
+test("candidateTimeline keeps undated entries last", () => {
+  const profile = {
+    work_experience: [{ job_title: "Analyst", company: null, start_date: null, end_date: null, is_current: false }],
+    education: [{ degree: "Licence", institution: null, start_date: "2015-01-01", end_date: null }],
+  } as unknown as CandidateProfile;
+
+  assert.deepEqual(
+    candidateTimeline(profile).map((entry) => entry.title),
+    ["Licence", "Analyst"],
+  );
 });

@@ -3,20 +3,12 @@
 import re
 from datetime import UTC, datetime
 
-from app.extraction import LocalMarkdownExtractor
+from app.extraction import canonical_country
 from app.models import CVProfile, Experience, Location
 
 SCHEMA_VERSION = "candidate-profile-v1"
 
 _CURRENT = {"present", "current", "aujourd'hui", "aujourd’hui", "today"}
-
-
-def _country(value: str | None) -> str | None:
-    """Canonical country name in English, whatever the CV used."""
-    if not value:
-        return None
-    key = LocalMarkdownExtractor._ascii_key(value)
-    return LocalMarkdownExtractor.COUNTRY_VALUES.get(key, value)
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -57,13 +49,15 @@ def _name_parts(profile: CVProfile) -> tuple[str | None, str | None]:
 
 def _location(profile: CVProfile) -> Location | None:
     if profile.city or profile.country:
-        return Location(city=profile.city, country=_country(profile.country))
+        return Location(city=profile.city, country=canonical_country(profile.country))
     if not profile.location:
         return None
     parts = [part.strip() for part in profile.location.split(",") if part.strip()]
     if not parts:
         return None
-    return Location(city=parts[0], country=_country(parts[-1] if len(parts) > 1 else None))
+    return Location(
+        city=parts[0], country=canonical_country(parts[-1] if len(parts) > 1 else None)
+    )
 
 
 def _responsibilities(experience: Experience) -> list[str]:

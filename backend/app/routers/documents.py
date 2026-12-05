@@ -1,13 +1,14 @@
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
 from app import config
+from app.auth import require_roles
 from app.db import get_db
 from app.models import DocumentResponse, DocumentStatus
 from app.workflow_log import record
@@ -21,17 +22,24 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _to_response(doc: dict) -> DocumentResponse:
+def _to_response(doc: dict, mask: bool = False) -> DocumentResponse:
     return DocumentResponse(
         id=str(doc["_id"]),
         status=doc["status"],
-        original_filename=doc.get("original_filename"),
+        # The filename often carries the candidate's name, so guests get no name at all.
+        original_filename=None if mask else doc.get("original_filename"),
         error=doc.get("error"),
         tokens_used=doc.get("tokens_used", 0),
+        retention_until=doc.get("retention_until"),
     )
 
 
-@router.post("", status_code=status.HTTP_202_ACCEPTED, response_model=DocumentResponse)
+@router.post(
+    "",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=DocumentResponse,
+    dependencies=[Depends(require_roles("admin", "recruiter"))],
+)
 async def upload_document(file: UploadFile, response: Response) -> DocumentResponse:
     data = await file.read(config.MAX_UPLOAD_BYTES + 1)
     if len(data) > config.MAX_UPLOAD_BYTES:
@@ -67,6 +75,7 @@ async def upload_document(file: UploadFile, response: Response) -> DocumentRespo
         "claimed_at": None,
         "created_at": now,
         "updated_at": now,
+        "retention_until": now + timedelta(days=config.RETENTION_DAYS),
     }
     result = await db.documents.insert_one(doc)
     doc["_id"] = result.inserted_id
@@ -75,7 +84,7 @@ async def upload_document(file: UploadFile, response: Response) -> DocumentRespo
 
 
 @router.get("", response_model=list[DocumentResponse])
-async def list_documents() -> list[DocumentResponse]:
+async def list_documents(request: Request) -> list[DocumentResponse]:
     # shortcut: newest 100 only; add pagination if the corpus grows.
     docs = await (
         get_db()
@@ -84,11 +93,12 @@ async def list_documents() -> list[DocumentResponse]:
         .limit(100)
         .to_list(length=100)
     )
-    return [_to_response(doc) for doc in docs]
+    mask = request.state.role == "guest"
+    return [_to_response(doc, mask=mask) for doc in docs]
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
-async def get_document(document_id: str) -> DocumentResponse:
+async def get_document(document_id: str, request: Request) -> DocumentResponse:
     try:
         oid = ObjectId(document_id)
     except (InvalidId, TypeError):
@@ -96,10 +106,10 @@ async def get_document(document_id: str) -> DocumentResponse:
     doc = await get_db().documents.find_one({"_id": oid})
     if doc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
-    return _to_response(doc)
+    return _to_response(doc, mask=request.state.role == "guest")
 
 
-@router.get("/{document_id}/download")
+@router.get("/{document_id}/download", dependencies=[Depends(require_roles("admin", "recruiter"))])
 async def download_document(document_id: str) -> FileResponse:
     try:
         oid = ObjectId(document_id)

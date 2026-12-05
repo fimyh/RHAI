@@ -38,11 +38,19 @@ class FallbackExtractor:
     def tokens_used(self) -> int:
         return getattr(self._used, "tokens_used", 0)
 
+    @property
+    def used_fallback(self) -> bool:
+        """True when the last call dropped to the offline parser (an LLM error, not a choice)."""
+        return self._used is self._fallback
+
     async def extract(self, markdown: str) -> CVProfile:
         try:
             profile = await self._primary.extract(markdown)
         except Exception as exc:  # noqa: BLE001 - any LLM failure must not stall the queue
-            log.warning("LLM extraction failed (%s); using local parser", type(exc).__name__)
+            # Only our own HTTP errors carry a safe message (status + provider body). A JSON or
+            # validation error embeds the model's reply, i.e. CV text, so it is never printed.
+            detail = f": {exc}" if isinstance(exc, RuntimeError) else ""
+            log.warning("LLM extraction failed (%s)%s; using local parser", type(exc).__name__, detail)
             self._used = self._fallback
             return await self._fallback.extract(markdown)
         self._used = self._primary
@@ -117,10 +125,33 @@ def clean_list(values: list[str], *, skills: bool = False) -> list[str]:
     return items
 
 
+COUNTRY_VALUES = {
+    "maroc": "Morocco", "morocco": "Morocco", "france": "France",
+    "belgique": "Belgium", "belgium": "Belgium", "tunisie": "Tunisia",
+    "tunisia": "Tunisia", "algerie": "Algeria", "algeria": "Algeria",
+    "espagne": "Spain", "spain": "Spain", "allemagne": "Germany",
+    "germany": "Germany", "royaume uni": "United Kingdom",
+    "united kingdom": "United Kingdom", "canada": "Canada",
+}
+
+
+def canonical_country(value: str | None) -> str | None:
+    """Country in English, whatever spelling the CV or the search box used; unknown passes through.
+
+    One function on purpose: `candidates` and `candidate_profiles` must agree, or a search on the
+    canonical name silently returns nothing. Unknown values pass through unchanged -- guessing a
+    country from a city is inventing data.
+    """
+    if not value:
+        return None
+    return COUNTRY_VALUES.get(LocalMarkdownExtractor._ascii_key(value), value)
+
+
 def clean_profile(profile: CVProfile) -> CVProfile:
-    """Apply `clean_list` to every list field that carries free text."""
+    """Apply `clean_list` to every list field that carries free text, and canonicalize country."""
     return profile.model_copy(
         update={
+            "country": canonical_country(profile.country),
             "skills": clean_list(profile.skills, skills=True),
             "experiences": [
                 experience.model_copy(
@@ -183,14 +214,6 @@ class LocalMarkdownExtractor:
         "celibataire": "Single", "single": "Single",
         "divorce": "Divorced", "divorcee": "Divorced", "divorced": "Divorced",
         "veuf": "Widowed", "veuve": "Widowed", "widowed": "Widowed",
-    }
-    COUNTRY_VALUES = {
-        "maroc": "Morocco", "morocco": "Morocco", "france": "France",
-        "belgique": "Belgium", "belgium": "Belgium", "tunisie": "Tunisia",
-        "tunisia": "Tunisia", "algerie": "Algeria", "algeria": "Algeria",
-        "espagne": "Spain", "spain": "Spain", "allemagne": "Germany",
-        "germany": "Germany", "royaume uni": "United Kingdom",
-        "united kingdom": "United Kingdom", "canada": "Canada",
     }
     FR_MARKERS = (
         "né le", "nee le", "née le", "marié", "mairie", "célibataire", "compétences",
@@ -341,7 +364,7 @@ class LocalMarkdownExtractor:
         city = parts[0]
         country = parts[-1] if len(parts) > 1 else None
         if country:
-            country = cls.COUNTRY_VALUES.get(cls._ascii_key(country), country)
+            country = canonical_country(country)
         return city, country
 
     @classmethod

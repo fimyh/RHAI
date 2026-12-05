@@ -15,6 +15,7 @@ export type DocumentResponse = {
   original_filename: string | null;
   error: string | null;
   tokens_used: number;
+  retention_until: string | null;
 };
 
 // The worker finishes converted docs in the same pass; only these stop advancing.
