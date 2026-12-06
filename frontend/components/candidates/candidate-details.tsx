@@ -22,8 +22,23 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { candidateTimeline, type CandidateProfile } from "@/lib/candidates";
-import { completenessBadgeClass, completenessSummary, profileCompleteness, scoreBadgeClass } from "@/lib/candidates";
+import {
+  completenessBadgeClass,
+  completenessSummary,
+  cleanSummary,
+  listCompleteness,
+  profileCompleteness,
+  scoreBadgeClass,
+} from "@/lib/candidates";
 import { getCandidateProfile, setCandidateFeedback } from "@/lib/documents";
+import {
+  TimelineHeader,
+  TimelineTitle,
+  TimelineDate,
+  TimelineContent,
+  TimelineItem,
+  Timeline,
+} from "@/components/ui/timeline";
 
 function display(value: string | null | undefined) {
   return value?.trim() ? value : "—";
@@ -60,7 +75,8 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
   const [reDialogOpen, setReDialogOpen] = React.useState(false);
   const [reBusy, setReBusy] = React.useState(false);
   const [reMessage, setReMessage] = React.useState<string | null>(null);
-  const canEdit = (useSession()?.role ?? "guest") !== "guest";
+  const canEdit = (useSession()?.permissions ?? []).includes("edit");
+  const canSeePii = (useSession()?.permissions ?? []).includes("view_pii");
 
   React.useEffect(() => {
     setFeltExperience(profile?.felt_experience ?? "");
@@ -320,7 +336,10 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
 
           <Block title="Contact">
             <p>
-              <span className="select-none blur-[3px]" title="Hidden for guests">
+              <span
+                className={canSeePii ? undefined : "select-none blur-[3px]"}
+                title={canSeePii ? undefined : "Hidden for guests"}
+              >
                 {display(profile.contact.email)}
               </span>
             </p>
@@ -333,29 +352,45 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
           </Block>
 
           <Block title="Summary">
-            <p className="whitespace-pre-wrap">{display(profile.summary)}</p>
+            {profile.summary?.trim() ? (
+              <div className="flex flex-col gap-2">
+                {cleanSummary(profile.summary).split("\n").filter(Boolean).map((para, index) => (
+                  <p key={index} className="text-sm leading-relaxed">
+                    {para}
+                  </p>
+                ))}
+              </div>
+            ) : (
+              <p className="text-muted-foreground">—</p>
+            )}
           </Block>
 
           <Block title="Timeline">
             {timeline.length ? (
-              <ol className="flex flex-col gap-2 border-l pl-4">
-                {timeline.map((entry, index) => (
-                  <li key={`${entry.kind}-${entry.title}-${index}`} className="text-sm">
-                    <span className="text-muted-foreground text-xs">
-                      {[entry.start, entry.end ?? (entry.current ? "Present" : null)]
-                        .filter(Boolean)
-                        .join(" – ") || "undated"}
-                    </span>
-                    <p>
-                      {entry.title}
-                      {entry.subtitle ? (
-                        <span className="text-muted-foreground"> · {entry.subtitle}</span>
-                      ) : null}
-                    </p>
-                    <span className="text-muted-foreground text-xs">{entry.kind}</span>
-                  </li>
-                ))}
-              </ol>
+              <Timeline defaultValue={timeline.length} className="w-full">
+                {timeline.map((entry, index) => {
+                  const step = index + 1
+                  return (
+                    <TimelineItem key={`${entry.kind}-${entry.title}-${index}`} step={step}>
+                      <TimelineHeader>
+                        <TimelineDate>
+                          {[entry.start, entry.end ?? (entry.current ? "Present" : null)]
+                            .filter(Boolean)
+                            .join(" – ") || "undated"}
+                        </TimelineDate>
+                        <TimelineTitle>
+                          {entry.title}{" "}
+                          {entry.subtitle && (
+                            <span className="text-muted-foreground ml-1 text-xs">
+                              · {entry.subtitle}
+                            </span>
+                          )}
+                        </TimelineTitle>
+                      </TimelineHeader>
+                      <TimelineContent>{entry.kind}</TimelineContent>
+                    </TimelineItem>
+                )})}
+              </Timeline>
             ) : (
               <p className="text-muted-foreground">Nothing dated yet.</p>
             )}

@@ -39,7 +39,7 @@ function StatusBadge({ doc }: { doc: DocumentResponse }) {
 }
 
 export function DocumentsTable() {
-  const canEdit = (useSession()?.role ?? "guest") !== "guest";
+  const canDownload = (useSession()?.permissions ?? []).includes("view_pii");
   const [docs, setDocs] = React.useState<DocumentResponse[]>([]);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -126,7 +126,7 @@ export function DocumentsTable() {
                       {doc.id}
                     </TableCell>
                     <TableCell>
-                      {canEdit ? (
+                      {canDownload ? (
                         <a
                           className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
                           href={`/api/documents/${encodeURIComponent(doc.id)}/download`}

@@ -56,7 +56,16 @@ erDiagram
         ObjectId _id PK
         string username UK
         string password_hash "pbkdf2_sha256$iterations$salt$hash"
-        string role "admin|recruiter|guest"
+        string role "references ROLES.name"
+        date created_at
+        date updated_at
+    }
+
+    ROLES {
+        ObjectId _id PK
+        string name UK "lowercase slug; admin|recruiter|guest are built-in"
+        array permissions "subset of view, view_pii, edit, upload, erase, view_archived, view_workflow, ai_search, manage_users"
+        bool builtin "seeded at startup, cannot be deleted"
         date created_at
         date updated_at
     }
@@ -173,6 +182,7 @@ candidate_profiles: { document_id: 1 } unique
 workflow_logs: { document_id: 1, pipeline: 1, step: 1, at: 1 } unique  // event dedupe
                { step: 1, status: 1, at: -1 }                         // metrics scans
 users:        { username: 1 } unique                                  // login lookup
+roles:        { name: 1 } unique                                      // role lookup
 ```
 
 ## Why it is shaped this way
@@ -189,6 +199,10 @@ users:        { username: 1 } unique                                  // login l
 10. **`workflow_logs` is append-only.** `app/workflow_log.py` mirrors `documents.steps` into one event per step, plus `queued`/`converting` and a final `status` event. Each event carries `pipeline`, `at`, `duration_ms` (since the previous event) and optional `error`/`path`/`reason`, so counts, success rates and step latencies can be queried without touching the queue. Unique `{document_id, pipeline, step, at}` makes replay safe. No CV text is logged. `GET /workflow/logs` and `/workflow/stats` read it; erasure is the only delete.
 
 No `jobs` collection: `status` + `claimed_at` on `documents` is the queue. `users` holds only
-credentials and the role (`admin`/`recruiter`/`guest`, no per-resource grants); sessions are stateless
-JWTs, so there is no sessions collection. PII masking is applied on the way out for guests — stored
-records are never rewritten.
+credentials and a role name; `roles` holds the permission sets (`view`, `view_pii`, `edit`, `upload`, `erase`, `view_archived`, `view_workflow`,
+`ai_search`, `manage_users`) and the three built-ins are seeded at startup without overwriting admin edits. There
+are no per-resource grants. Sessions are JWTs carrying the role, its permissions and a `ver` claim
+checked against `users.token_version`. There is no sessions collection, but a role/permission edit
+bumps every holder's `token_version` (and a user edit bumps that user), so old tokens are rejected
+until the next login. PII
+masking is applied on the way out for roles without `view_pii` — stored records are never rewritten.

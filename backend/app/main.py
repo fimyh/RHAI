@@ -4,8 +4,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.auth import decode_token, token_from_request
-from app.db import close, ensure_indexes
-from app.routers import auth, candidates, documents, workflow
+from app.db import close, ensure_indexes, get_db
+from app.routers import auth, candidates, documents, roles, users, workflow
 
 # Swagger UI and the health probe stay open; `/auth/me` and `/auth/logout` do not.
 PUBLIC_PATHS = {"/health", "/auth/login"}
@@ -24,6 +24,8 @@ app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(candidates.router)
 app.include_router(workflow.router)
+app.include_router(users.router)
+app.include_router(roles.router)
 
 
 @app.middleware("http")
@@ -35,7 +37,17 @@ async def require_auth(request: Request, call_next):
     identity = decode_token(token) if token else None
     if identity is None:
         return JSONResponse({"detail": "Not authenticated"}, status_code=401)
-    request.state.user, request.state.role = identity
+    username, role, permissions, version = identity
+    # One indexed lookup per request: a role/permission edit or password change bumps
+    # `token_version`, which revokes the old token even though JWTs are self-contained.
+    user = await get_db().users.find_one({"username": username})
+    if user is None or user.get("token_version", 0) != version:
+        return JSONResponse({"detail": "Session expired, sign in again"}, status_code=401)
+    request.state.user, request.state.role, request.state.permissions = (
+        username,
+        role,
+        permissions,
+    )
     return await call_next(request)
 
 

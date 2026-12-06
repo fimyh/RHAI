@@ -19,7 +19,8 @@ uv run python -m scripts.seed         # 100 dummy candidates + documents; idempo
 uv run python -m scripts.process_pdfs  # manual one pass; --interval SECONDS repeats until Ctrl+C
 uv run python -m scripts.extract_candidates  # backfill converted docs; --interval SECONDS repeats; --force refreshes existing candidates/profiles in place
 uv run python -m scripts.check_extraction  # read-only quality gate over the live corpus; exits 1 on a shell candidate
-uv run python -m scripts.create_user <username> <password> [--role admin|recruiter|guest]  # create or reset a login; needs Mongo
+uv run python -m scripts.create_user <username> <password> [--role admin|recruiter|guest|<custom>]  # create or reset a login; needs Mongo
+uv run python -m scripts.clean_all --yes  # wipe ALL documents/candidates/profiles/workflow_logs and every .pdf/.md file (incl. archive); needs Mongo
 uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 ```
 
@@ -34,17 +35,32 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 ## Invariants
 
 - Auth is a stateless HS256 JWT in an HttpOnly `rhai_session` cookie (`app/auth.py`), backed by
-  `users` (unique `username`, PBKDF2 hash, `role`). `app/main.py`'s middleware gates everything
-  except `/health`, `/auth/login`, `/docs`, `/redoc` and `/openapi.json`, and also accepts
-  `Authorization: Bearer`. Roles are `admin`, `recruiter` (default) and `guest`; the token carries
-  the role, so a role change only takes effect on the next login (or after `AUTH_SECRET` rotation).
-  `guest` is read-only and PII-masked: `app/masking.py` masks `email` in list/profile responses and
-  scrubs free text (summary, responsibilities), `?email=`/`?phone=` answer `403`, `q` skips the email
-  clause, the PDF download is `403`, and `original_filename` is `None`. Mutations use `require_roles("admin", "recruiter")`; hard erase is
-  `admin` only. Masking is response-side only — stored records keep the real values. `AUTH_SECRET`
-  defaults to a dev value — set it in `.env`; rotating it invalidates every session. `secure=False`
-  is a localhost-HTTP shortcut. Create logins with `scripts/create_user.py` (`--role`); never
-  hard-code one.
+  `users` (unique `username`, PBKDF2 hash, `role`) and `roles` (unique `name`, `permissions[]`).
+  `app/main.py`'s middleware gates everything except `/health`, `/auth/login`, `/docs`, `/redoc` and
+  `/openapi.json`, and also accepts `Authorization: Bearer`. `app/rbac.py` owns the nine permissions
+  (`view`, `view_pii`, `edit`, `upload`, `erase`, `view_archived`, `view_workflow`, `ai_search`, `manage_users`) and the built-in `admin`/`recruiter`/`guest`
+  sets, seeded into `roles` at startup with `$setOnInsert` so an admin's edits survive. A permission
+  added to `PERMISSIONS` is not retro-granted: stored role docs keep their list until an admin checks
+  it on the Roles tab. The token
+  carries the role **and** its permissions, plus a `ver` claim compared on every request with
+  `users.token_version`. Editing a role's permissions bumps `token_version` for every user holding
+  it; editing a user (role or password) bumps that user. The old session then gets a `401` and must
+  sign in again; deleting a user also locks their token out at once. Guards are permission-based
+  (`require_permissions("edit")`, `"upload"`, `"erase"`, `"view_archived"`, `"view_workflow"`, `"ai_search"`, `"manage_users"`), never role names; the built-in
+  defaults keep today's behaviour: `guest` has `view` only, `recruiter` has `view`/`view_pii`/`edit`/`upload`/`ai_search`,
+  `admin` adds `erase`/`view_archived`/`view_workflow`/`manage_users`. PII masking keys on `view_pii`: `app/masking.py` masks `email`
+  in list/profile responses and scrubs free text (summary, responsibilities), `?email=`/`?phone=`
+  answer `403`, `q` skips the email clause, the PDF download is `403`, and `original_filename` is
+  `None`. Masking is response-side only — stored records keep the real values. `AUTH_SECRET` defaults
+  to a dev value — set it in `.env`; rotating it invalidates every session. `secure=False` is a
+  localhost-HTTP shortcut. Create logins with `scripts/create_user.py` (`--role` takes any existing
+  role, built-in or custom); never hard-code one. Admins can also manage logins and roles over HTTP:
+  `app/routers/users.py` serves `GET`/`POST /users` and `PATCH`/`DELETE /users/{username}`,
+  `app/routers/roles.py` serves `GET`/`POST /roles` and `PATCH`/`DELETE /roles/{name}`, both behind
+  `require_permissions("manage_users")`. The user list never returns `password_hash`, refuses a
+  self-delete, refuses changing your own role to one without `manage_users`, and caps usernames at
+  64 chars; built-in roles cannot be deleted, `admin` cannot lose `manage_users`, and a role still
+  assigned to a user cannot be deleted.
 - PyMongo `AsyncMongoClient`, never Motor (deprecated, EOL 2026).
 - Conversion/extraction never runs in a request handler. `documents.status` + `claimed_at` are the
   queue — no jobs collection. The worker requeues `converting` docs older than 10 min at startup and
@@ -110,12 +126,15 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   silently takes over. `LLM_PROVIDER` must match `LLM_MODEL` (`openrouter/*` vs a local Ollama tag).
   A router model (`openrouter/free`) gives a different extraction on every run — pin a model when
   the data must be reproducible.
-- Natural-language search (`app/nl_filters.py`, `POST /candidates/parse-filters`) reuses
+- Natural-language search (`app/nl_filters.py`, `POST /candidates/chat`, guarded by
+  `require_permissions("ai_search")`) reuses
   `LLMJSONClient.complete_json` — the same HTTP/retry/reasoning plumbing as extraction, no second
-  client. The model's reply is untrusted: `clean_filters` keeps only the keys `_filter_query`
-  understands, coerces numbers (0-10) and `YYYY-MM-DD` dates, and drops everything else. The endpoint
-  never searches; the caller edits the values and then calls `GET /candidates`. When adding a filter
-  key, add it to `TEXT_FIELDS`/`NUMBER_FIELDS`/`DATE_FIELDS` there and to `_filter_query`.
+  client. The request carries the thread and the current filters, so the model refines instead of
+  re-parsing one sentence; the reply is `{reply, filters}`. Both halves are untrusted: `clean_filters`
+  keeps only the keys `_filter_query` understands, coerces numbers (0-10) and `YYYY-MM-DD` dates, and
+  the reply is capped. The endpoint never searches and never sees candidate rows; the caller edits
+  the values and then calls `GET /candidates`. When adding a filter key, add it to
+  `TEXT_FIELDS`/`NUMBER_FIELDS`/`DATE_FIELDS` there and to `_filter_query`.
 - The offline parser (`local-markdown-v4`) reads header fields in French and English: birth date
   (`25 mai 1991`, ISO, `dd/mm/yyyy`), age (`31 ans`), marital status (canonical `Married`/`Single`/
   `Divorced`/`Widowed`), city/country (country normalized to English, e.g. `Maroc` → `Morocco`) and
@@ -131,7 +150,8 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   collections) and the `country=` filter use it. Do not add a second table or normalize in a
   projection — when `candidates` kept the CV's `Maroc` and only `candidate_profiles` stored
   `Morocco`, `GET /candidates?country=Morocco` silently returned nothing. Unknown values pass
-  through unchanged; a country is never guessed from a city.
+  through unchanged; a country is never guessed from a city. Every text criterion is built by
+  `_rx`, which folds case and accents (`Fes` matches `Fès`, `ingenieur` matches `Ingénieur`).
 - `scripts/extract_candidates.py --force` refreshes every `done` document (it excludes the ids it
   already handled); it does not stop after the first one.
 - The worker does not hot-reload. After changing `app/` or `scripts/`, restart
@@ -149,7 +169,7 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   exact whitespace.
 - The worker finishes each converted doc (candidate stored, status `done`); `needs_ocr` docs are
   skipped. `/candidates` lists legacy items (`?q=&favorite=&archived=&page=&page_size=`;
-  `archived=true` lists soft-removed records only); `/candidates/{document_id}/profile`
+  `archived=true` lists soft-removed records only and needs `view_archived`); `/candidates/{document_id}/profile`
   serves a reduced `candidate_profiles` view (no phone or date of birth). `PUT` on that path edits
   the same reduced shape and updates both collections in place (protected fields keep their stored
   values); `PATCH /candidates/{document_id}/favorite` persists `favorite` on the candidate;
@@ -162,5 +182,5 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   and unlink `storage_ref`, `md_backup_ref`, `md_storage_ref`, `data/uploads/<sha>.pdf`,
   `extracted_md/<sha>.md` and `archive/<sha>.pdf|.md`. Do not add a timer that purges
   `retention_until` (`created_at + RETENTION_DAYS`, default 730) — deletion stays explicit.
-  `/workflow/logs` + `/workflow/stats` (`app/routers/workflow.py`) read the log; `_id` is never
+  `/workflow/logs` + `/workflow/stats` (`app/routers/workflow.py`) read the log; `/workflow/logs` needs `view_workflow` while `/workflow/stats` stays open for the dashboard; `_id` is never
   serialized. Schema and indexes: `docs/database.md`.

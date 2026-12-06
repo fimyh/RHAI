@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { RefreshCwIcon } from "lucide-react";
+import { useSession } from "@/components/app-shell";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,6 +36,9 @@ function Stat({ label, value, hint }: { label: string; value: React.ReactNode; h
 }
 
 export function WorkflowView() {
+  const router = useRouter();
+  const session = useSession();
+  const canView = (session?.permissions ?? []).includes("view_workflow");
   const [stats, setStats] = React.useState<WorkflowStats | null>(null);
   const [logs, setLogs] = React.useState<WorkflowLog[]>([]);
   const [documentId, setDocumentId] = React.useState("");
@@ -59,12 +64,22 @@ export function WorkflowView() {
   }, []);
 
   React.useEffect(() => {
+    if (!canView) {
+      router.replace("/dashboard");
+      return;
+    }
     const controller = new AbortController();
     void load("", controller.signal);
     return () => controller.abort();
-  }, [load]);
+  }, [canView, load, router]);
 
   const byStatus = stats?.documents.by_status;
+
+  if (!session || !canView) {
+    return (
+      <div className="px-6 pt-4 text-sm text-muted-foreground">Admins only. Redirecting.</div>
+    );
+  }
 
   return (
     <div className="flex w-full flex-col gap-6 px-6 pt-4 pb-10">

@@ -7,11 +7,19 @@ from httpx import ASGITransport, AsyncClient
 from pytest import fixture
 
 from app import config
+from app import main as main_module
 from app.auth import hash_password
 from app.converter import looks_scanned
 from app.main import app
 from app.routers import auth as auth_router
-from app.routers import candidates, documents, workflow
+from app.routers import (
+    auth as auth_router,
+    candidates,
+    documents,
+    roles as roles_router,
+    users as users_router,
+    workflow,
+)
 from tests.fakes import FakeDB
 
 PDF = b"%PDF-1.4\njohn.doe@example.com\nPython\n"
@@ -23,7 +31,11 @@ def db(monkeypatch):
     monkeypatch.setattr(documents, "get_db", lambda: fake)
     monkeypatch.setattr(candidates, "get_db", lambda: fake)
     monkeypatch.setattr(workflow, "get_db", lambda: fake)
+    monkeypatch.setattr(users_router, "get_db", lambda: fake)
+    monkeypatch.setattr(roles_router, "get_db", lambda: fake)
     monkeypatch.setattr(auth_router, "get_db", lambda: fake)
+    # The auth middleware now reads `users.token_version` on every request.
+    monkeypatch.setattr(main_module, "get_db", lambda: fake)
     return fake
 
 
@@ -122,6 +134,10 @@ async def test_upload_queues_document_and_saves_pdf(client, db, tmp_path):
     assert doc["markdown"] is None
     assert Path(doc["storage_ref"]).read_bytes() == PDF
     assert Path(doc["storage_ref"]).parent == tmp_path
+
+
+async def test_upload_needs_upload_permission(guest_client):
+    assert (await _upload(guest_client)).status_code == 403
 
 
 async def test_upload_dedupes_by_sha256(client, db, tmp_path):
@@ -229,6 +245,23 @@ async def test_list_candidates_filters_query(client, db):
     body = response.json()
     assert body["total"] == 1
     assert body["items"][0]["full_name"] == "Jane Doe"
+
+
+async def test_list_candidates_matches_ignoring_accents(client, db):
+    await db.candidates.insert_one(
+        {
+            "document_id": "1",
+            "full_name": "Hassane",
+            "city": "Fes",
+            "experiences": [{"title": "Ingénieur test et validation"}],
+        }
+    )
+
+    response = await client.get(
+        "/candidates", params={"city": "Fès", "role": "ingenieur test"}
+    )
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
 
 
 async def test_get_candidate_profile_returns_normalized_view(client, db):
@@ -346,36 +379,55 @@ async def test_list_candidates_combines_filters(client, db):
     assert await count(notes="no notes at all") == 0
 
 
-async def test_list_candidates_filters_archived(client, db):
+async def test_list_candidates_filters_archived(admin_client, client, guest_client, db):
     await db.candidates.insert_one({"document_id": "1", "full_name": "Active", "experiences": []})
     await db.candidates.insert_one(
         {"document_id": "2", "full_name": "Archived", "archived": True, "experiences": []}
     )
 
-    assert (await client.get("/candidates")).json()["total"] == 1
-    body = (await client.get("/candidates?archived=true")).json()
+    assert (await admin_client.get("/candidates")).json()["total"] == 1
+    body = (await admin_client.get("/candidates?archived=true")).json()
     assert body["total"] == 1
     assert body["items"][0]["full_name"] == "Archived"
-    assert (await client.get("/candidates?archived=false")).json()["total"] == 1
+    assert (await admin_client.get("/candidates?archived=false")).json()["total"] == 1
+    # Soft-deleted records are admin-only.
+    assert (await client.get("/candidates?archived=true")).status_code == 403
+    assert (await guest_client.get("/candidates?archived=true")).status_code == 403
 
 
-async def test_parse_filters_refuses_without_an_llm(client, monkeypatch):
+async def test_chat_refuses_without_an_llm(client, monkeypatch):
     monkeypatch.setattr(config, "LLM_ENABLED", False)
-    response = await client.post("/candidates/parse-filters", json={"query": "QA in Casablanca"})
+    response = await client.post(
+        "/candidates/chat", json={"messages": [{"role": "user", "content": "QA in Casablanca"}]}
+    )
     assert response.status_code == 503
     assert "LLM_ENABLED" in response.json()["detail"]
 
 
-async def test_parse_filters_returns_only_editable_values(client, monkeypatch):
+async def test_chat_returns_a_reply_and_editable_filters(client, monkeypatch):
     monkeypatch.setattr(config, "LLM_ENABLED", True)
 
-    async def fake(query):
-        return {"country": "Morocco", "skills": ["ISTQB"]}
+    async def fake(messages, filters):
+        assert messages[-1] == {"role": "user", "content": "ISTQB in Morocco"}
+        return "Searching Morocco.", {"country": "Morocco", "skills": ["ISTQB"]}
 
-    monkeypatch.setattr(candidates, "parse_query", fake)
-    response = await client.post("/candidates/parse-filters", json={"query": "ISTQB in Morocco"})
+    monkeypatch.setattr(candidates, "chat_search", fake)
+    response = await client.post(
+        "/candidates/chat", json={"messages": [{"role": "user", "content": "ISTQB in Morocco"}]}
+    )
     assert response.status_code == 200
-    assert response.json() == {"filters": {"country": "Morocco", "skills": ["ISTQB"]}}
+    assert response.json() == {
+        "reply": "Searching Morocco.",
+        "filters": {"country": "Morocco", "skills": ["ISTQB"]},
+    }
+
+
+async def test_chat_needs_ai_search(guest_client, monkeypatch):
+    monkeypatch.setattr(config, "LLM_ENABLED", True)
+    response = await guest_client.post(
+        "/candidates/chat", json={"messages": [{"role": "user", "content": "QA in Casablanca"}]}
+    )
+    assert response.status_code == 403
 
 
 async def test_reextract_requeues_the_document(client, db):
@@ -557,7 +609,7 @@ async def test_workflow_stats_counts_documents_candidates_and_durations(client, 
     assert body["avg_duration_ms"] == {"convert": 200}
 
 
-async def test_workflow_logs_filter_by_document_newest_first(client, db):
+async def test_workflow_logs_filter_by_document_newest_first(admin_client, db):
     oid = ObjectId()
     other = ObjectId()
     older = datetime(2026, 1, 1, tzinfo=UTC)
@@ -572,13 +624,22 @@ async def test_workflow_logs_filter_by_document_newest_first(client, db):
         {"document_id": other, "pipeline": "api", "step": "queued", "status": "done", "at": newer}
     )
 
-    logs = (await client.get(f"/workflow/logs?document_id={oid}")).json()
+    logs = (await admin_client.get(f"/workflow/logs?document_id={oid}")).json()
 
     assert [entry["step"] for entry in logs] == ["extract", "convert"]
     assert logs[0]["document_id"] == str(oid)
     assert "_id" not in logs[0]
-    assert (await client.get("/workflow/logs")).json().__len__() == 3
-    assert (await client.get("/workflow/logs?document_id=nope")).status_code == 404
+    assert (await admin_client.get("/workflow/logs")).json().__len__() == 3
+    assert (await admin_client.get("/workflow/logs?document_id=nope")).status_code == 404
+
+
+async def test_workflow_logs_are_admin_only(client, guest_client, admin_client, db):
+    await db.workflow_logs.insert_one({"step": "convert", "status": "done", "at": datetime.now(UTC)})
+    assert (await client.get("/workflow/logs")).status_code == 403
+    assert (await guest_client.get("/workflow/logs")).status_code == 403
+    assert (await admin_client.get("/workflow/logs")).status_code == 200
+    # The dashboard reads stats for every signed-in role.
+    assert (await client.get("/workflow/stats")).status_code == 200
 
 
 async def test_upload_sets_a_retention_deadline(client, db):
@@ -663,6 +724,7 @@ async def test_login_me_and_logout(anonymous_client):
     assert (await anonymous_client.get("/auth/me")).json() == {
         "username": "tester",
         "role": "recruiter",
+        "permissions": ["view", "view_pii", "edit", "upload", "ai_search"],
     }
 
     assert (await anonymous_client.post("/auth/logout")).status_code == 200
@@ -676,7 +738,11 @@ async def test_bearer_token_also_authenticates(anonymous_client):
     token = login.cookies["rhai_session"]
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as bare:
         response = await bare.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
-    assert response.json() == {"username": "tester", "role": "recruiter"}
+    assert response.json() == {
+        "username": "tester",
+        "role": "recruiter",
+        "permissions": ["view", "view_pii", "edit", "upload", "ai_search"],
+    }
 
 
 async def test_guest_sees_masked_contact_details(guest_client, db):
@@ -768,3 +834,201 @@ async def test_only_admin_can_erase(guest_client, client, admin_client, db):
     await db.candidates.insert_one({"document_id": document_id, "experiences": []})
     assert (await client.delete(f"/candidates/{document_id}/erase")).status_code == 403
     assert (await admin_client.delete(f"/candidates/{document_id}/erase")).status_code == 200
+
+
+async def test_users_are_admin_only(client, guest_client):
+    assert (await client.get("/users")).status_code == 403
+    assert (await guest_client.get("/users")).status_code == 403
+
+
+async def test_admin_lists_users_without_hashes(admin_client):
+    response = await admin_client.get("/users")
+    assert response.status_code == 200
+    body = response.json()
+    assert [user["username"] for user in body] == ["boss", "guest", "tester"]
+    assert {user["role"] for user in body} == {"admin", "guest", "recruiter"}
+    assert all("password_hash" not in user for user in body)
+
+
+async def test_admin_creates_and_updates_a_user(admin_client):
+    created = await admin_client.post(
+        "/users", json={"username": "new", "password": "longenough", "role": "guest"}
+    )
+    assert created.status_code == 201
+    assert created.json()["role"] == "guest"
+
+    duplicate = await admin_client.post(
+        "/users", json={"username": "new", "password": "longenough"}
+    )
+    assert duplicate.status_code == 409
+
+    patched = await admin_client.patch(
+        "/users/new", json={"role": "recruiter", "password": "another-one"}
+    )
+    assert patched.status_code == 200
+    assert patched.json()["role"] == "recruiter"
+
+    # Logging in as the new account replaces this client's cookie, so do it last.
+    login = await admin_client.post(
+        "/auth/login", json={"username": "new", "password": "another-one"}
+    )
+    assert login.status_code == 200
+    assert login.json()["role"] == "recruiter"
+
+
+async def test_user_validation_and_unknown_targets(admin_client):
+    bad_role = await admin_client.post(
+        "/users", json={"username": "x", "password": "longenough", "role": "owner"}
+    )
+    assert bad_role.status_code == 422
+    short = await admin_client.post("/users", json={"username": "x", "password": "short"})
+    assert short.status_code == 422
+    blank = await admin_client.post("/users", json={"username": "  ", "password": "longenough"})
+    assert blank.status_code == 422
+    assert (await admin_client.patch("/users/nobody", json={"role": "guest"})).status_code == 404
+    assert (await admin_client.patch("/users/tester", json={})).status_code == 400
+    # The signed-in admin cannot demote themselves out of user management.
+    assert (await admin_client.patch("/users/boss", json={"role": "guest"})).status_code == 400
+
+
+async def test_admin_deletes_users_but_not_self(admin_client, db):
+    assert (await admin_client.delete("/users/boss")).status_code == 400
+    assert (await admin_client.delete("/users/nobody")).status_code == 404
+    assert (await admin_client.delete("/users/guest")).status_code == 200
+    assert await db.users.find_one({"username": "guest"}) is None
+
+
+async def test_roles_are_admin_only(client, guest_client):
+    assert (await client.get("/roles")).status_code == 403
+    assert (await guest_client.get("/roles")).status_code == 403
+
+
+async def test_admin_lists_builtin_roles(admin_client):
+    response = await admin_client.get("/roles")
+    assert response.status_code == 200
+    body = response.json()
+    assert [role["name"] for role in body] == ["admin", "recruiter", "guest"]
+    assert body[0]["permissions"] == [
+        "view",
+        "view_pii",
+        "edit",
+        "upload",
+        "erase",
+        "view_archived",
+        "view_workflow",
+        "ai_search",
+        "manage_users",
+    ]
+    assert body[1]["permissions"] == ["view", "view_pii", "edit", "upload", "ai_search"]
+    assert body[2]["permissions"] == ["view"]
+    assert all(role["builtin"] for role in body)
+
+
+async def test_admin_creates_a_custom_role_and_assigns_it(admin_client):
+    created = await admin_client.post(
+        "/roles", json={"name": "Auditor", "permissions": ["view_pii", "view"]}
+    )
+    assert created.status_code == 201
+    assert created.json() == {
+        "name": "auditor",
+        "permissions": ["view", "view_pii"],
+        "builtin": False,
+    }
+    duplicate = await admin_client.post("/roles", json={"name": "auditor", "permissions": []})
+    assert duplicate.status_code == 409
+
+    user = await admin_client.post(
+        "/users", json={"username": "aud", "password": "longenough", "role": "auditor"}
+    )
+    assert user.status_code == 201
+
+    # Logging in as the new account replaces this client's cookie, so do it last.
+    login = await admin_client.post(
+        "/auth/login", json={"username": "aud", "password": "longenough"}
+    )
+    assert login.status_code == 200
+    me = (await admin_client.get("/auth/me")).json()
+    assert me["role"] == "auditor"
+    assert me["permissions"] == ["view", "view_pii"]
+
+
+async def test_role_edits_apply_at_next_login(admin_client):
+    patched = await admin_client.patch("/roles/recruiter", json={"permissions": ["view"]})
+    assert patched.status_code == 200
+    assert patched.json()["permissions"] == ["view"]
+
+    login = await admin_client.post(
+        "/auth/login", json={"username": "tester", "password": "secret"}
+    )
+    assert login.status_code == 200
+    me = (await admin_client.get("/auth/me")).json()
+    assert me["permissions"] == ["view"]
+    favorite = await admin_client.patch(
+        f"/candidates/{ObjectId()}/favorite", json={"favorite": True}
+    )
+    assert favorite.status_code == 403
+
+
+async def test_role_edit_forces_affected_users_to_sign_in_again(client, admin_client):
+    assert (await client.get("/auth/me")).status_code == 200
+    patched = await admin_client.patch("/roles/recruiter", json={"permissions": ["view"]})
+    assert patched.status_code == 200
+    assert (await client.get("/auth/me")).status_code == 401
+
+    login = await client.post(
+        "/auth/login", json={"username": "tester", "password": "secret"}
+    )
+    assert login.status_code == 200
+    assert (await client.get("/auth/me")).json()["permissions"] == ["view"]
+
+
+async def test_saving_unchanged_role_permissions_keeps_sessions(client, admin_client):
+    assert (await client.get("/auth/me")).status_code == 200
+    unchanged = next(
+        role["permissions"]
+        for role in (await admin_client.get("/roles")).json()
+        if role["name"] == "recruiter"
+    )
+    assert (
+        await admin_client.patch("/roles/recruiter", json={"permissions": unchanged})
+    ).status_code == 200
+    assert (await client.get("/auth/me")).status_code == 200
+
+
+async def test_user_edit_forces_that_user_to_sign_in_again(client, admin_client):
+    assert (await client.get("/auth/me")).status_code == 200
+    patched = await admin_client.patch(
+        "/users/tester", json={"password": "new-password"}
+    )
+    assert patched.status_code == 200
+    assert (await client.get("/auth/me")).status_code == 401
+
+    login = await client.post(
+        "/auth/login", json={"username": "tester", "password": "new-password"}
+    )
+    assert login.status_code == 200
+
+
+async def test_deleted_user_session_is_rejected(guest_client, admin_client):
+    assert (await guest_client.get("/auth/me")).status_code == 200
+    assert (await admin_client.delete("/users/guest")).status_code == 200
+    assert (await guest_client.get("/auth/me")).status_code == 401
+
+
+async def test_role_guards_and_validation(admin_client, db):
+    assert (await admin_client.patch("/roles/admin", json={"permissions": ["view"]})).status_code == 400
+    assert (await admin_client.delete("/roles/admin")).status_code == 400
+    assert (await admin_client.delete("/roles/nobody")).status_code == 404
+    assert (
+        await admin_client.post("/roles", json={"name": "x", "permissions": ["fly"]})
+    ).status_code == 422
+    assert (
+        await admin_client.post("/roles", json={"name": "Bad Name", "permissions": []})
+    ).status_code == 422
+
+    await admin_client.post("/roles", json={"name": "temp", "permissions": ["view"]})
+    await db.users.insert_one({"username": "temp-user", "password_hash": "x", "role": "temp"})
+    assert (await admin_client.delete("/roles/temp")).status_code == 400
+    await db.users.delete_one({"username": "temp-user"})
+    assert (await admin_client.delete("/roles/temp")).status_code == 200
+

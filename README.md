@@ -10,8 +10,10 @@ Two independent toolchains in one repo:
 | `backend/` | Python 3.14, uv, FastAPI, PyMongo, markitdown, pytest | API `:8000`, worker (separate process) |
 | `frontend/` | Next.js 16, React 19, Tailwind 4, shadcn/ui on Base UI, TanStack Table, node:test | Dev server `:3000` |
 
-Auth is a JWT cookie backed by a `users` collection with `admin`/`recruiter`/`guest` roles
-(guests are read-only and PII-masked). `.github/workflows/ci.yml`
+Auth is a JWT cookie backed by `users` and `roles` collections: an admin manages logins, roles and
+nine permissions; a role's permissions ride the token, and a role/permission or password edit revokes
+the affected sessions (they must sign in again). Guests are read-only and PII-masked.
+`.github/workflows/ci.yml`
 runs both test suites on push and pull request; there is no lint or formatter. Keep the stack on
 localhost unless `AUTH_SECRET` is set and the API is served over TLS.
 
@@ -86,41 +88,59 @@ CVs, which need the LLM path.
 | Method | Path | Result |
 |---|---|---|
 | `POST` | `/auth/login` | `{username, password}` → sets the `rhai_session` JWT cookie; `401` on bad credentials |
-| `GET` | `/auth/me` | `{username, role}` for the current cookie/bearer |
+| `GET` | `/auth/me` | `{username, role, permissions}` for the current cookie/bearer |
 | `POST` | `/auth/logout` | Clears the session cookie |
+| `GET` | `/users` | Requires `manage_users`: `{username, role, created_at, updated_at}` per login, no password hash |
+| `POST` | `/users` | Requires `manage_users`: `{username, password, role}` creates a login; `409` if it exists, password ≥ 8, unknown role `422` |
+| `PATCH` | `/users/{username}` | Requires `manage_users`: change `role` and/or `password`; `404` unknown, `400` empty body |
+| `DELETE` | `/users/{username}` | Requires `manage_users`: delete a login; `400` on your own account, `404` unknown |
+| `GET` | `/roles` | Requires `manage_users`: `{name, permissions, builtin}` per role, built-ins always present |
+| `POST` | `/roles` | Requires `manage_users`: `{name, permissions}` creates a custom role; `409` if it exists |
+| `PATCH` | `/roles/{name}` | Requires `manage_users`: replace a role's permissions; `admin` must keep `manage_users` |
+| `DELETE` | `/roles/{name}` | Requires `manage_users`: delete a custom role; `400` for built-ins or roles still assigned |
 | `GET` | `/health` | `{"status":"ok"}` (public) |
 | `POST` | `/documents` | `202` with `{id, status, ...}` when queued, `200` when the same SHA-256 is already stored; `413` above the size cap, `415` if bytes do not start with `%PDF-` |
 | `GET` | `/documents` | Newest 100 active documents (id, filename, status, `tokens_used`, `retention_until`) |
 | `GET` | `/documents/{id}` | Status, metadata and `tokens_used`; `404` for an invalid or unknown id |
 | `GET` | `/documents/{id}/download` | Streams the stored PDF as an attachment; `404` if the file is missing |
-| `GET` | `/candidates` | Paginated candidate list where every criterion ANDs: `q,name,email,phone,skills,company,role,school,degree,language,certification,city,country,summary,source_language,extraction_model,judgment,notes,min_rating,max_rating,min_quality,max_quality,imported_from,imported_to,favorite,archived,page,page_size` (`skills` repeats for must-have-all; `archived=true` lists soft-removed records only) |
-| `POST` | `/candidates/parse-filters` | `{query}` → `{filters}`: one LLM prompt turns a sentence into the same filter keys; nothing is searched. `503` when `LLM_ENABLED=false`, `502` on a provider error |
+| `GET` | `/candidates` | Paginated candidate list where every criterion ANDs: `q,name,email,phone,skills,company,role,school,degree,language,certification,city,country,summary,source_language,extraction_model,judgment,notes,min_rating,max_rating,min_quality,max_quality,imported_from,imported_to,favorite,archived,page,page_size` (`skills` repeats for must-have-all; `archived=true` lists soft-removed records only and requires `view_archived`) |
+| `POST` | `/candidates/chat` | Requires `ai_search`: `{messages, filters}` → `{reply, filters}`, one LLM prompt keeps the conversational filters (same keys, sanitized); nothing is searched. `503` when `LLM_ENABLED=false`, `502` on a provider error |
 | `GET` | `/candidates/{document_id}/profile` | Reduced profile: no phone number or date of birth; includes RH notes/rating and the AI quality assessment |
 | `PUT` | `/candidates/{document_id}/profile` | Edit the reduced profile; updates `candidates` and `candidate_profiles` in place |
 | `PATCH` | `/candidates/{document_id}/favorite` | Persist `favorite` on `candidates` |
 | `PATCH` | `/candidates/{document_id}/feedback` | Store RH notes and a 0–10 rating on `candidates` |
 | `DELETE` | `/candidates/{document_id}` | Soft remove: archive records and move PDF/markdown files to `archive/` |
 | `DELETE` | `/candidates/{document_id}/erase` | Hard remove: delete all three records plus `workflow_logs` and every PDF/markdown copy (upload, `extracted_md/`, batch markdown, `archive/`); no restore |
-| `GET` | `/workflow/logs` | Newest workflow events; `document_id=` filters, `limit=` caps the page (default 50, max 500) |
+| `GET` | `/workflow/logs` | Requires `view_workflow`: newest workflow events; `document_id=` filters, `limit=` caps the page (default 50, max 500) |
 | `GET` | `/workflow/stats` | Live counts by document status, active candidates, event/failure totals and average `convert`/`extract` duration |
 
-Frontend pages: `/` uploads one or more PDFs (the picker and the drop zone accept several; each file
+Frontend pages: `/dashboard` is the landing page after sign-in — KPI cards (active candidates,
+documents, success rate, failures) and a per-status pipeline breakdown from `GET /workflow/stats`.
+`/` uploads one or more PDFs (the picker and the drop zone accept several; each file
 is posted in turn and a duplicate SHA-256 answers `200` with an "Already uploaded" toast), then
 polls the first one still to process and lists the whole batch. It resets the workflow chain once
 every step passes.
 `/documents` lists the newest active documents with status badges and a PDF download action.
 `/candidates`, `/candidates/favorites` and `/candidates/archived` share the candidate table (archived
-rows read-only); its **Quality** column shows `n/5` for the fields RH needs (name, email, location,
+rows read-only, and `/candidates/archived` requires `view_archived` — admin by default; other roles
+are redirected to `/dashboard`); its **Quality** column shows `n/5` for the fields RH needs (name, email, location,
 skills, work experience) plus `AI n/10`, both computed in `frontend/lib/candidates.ts` and never
 stored. `/candidates/filters` is the search engine: one tabbed form per criterion group, each tab
 badged with its filled count, the card title showing "N matching" and "N filters applied", feeding
 the same table. A candidate sharing an email or phone with an older active row is badged
 **Duplicate** next to its name (see `dedupe_key`). `/candidates/{documentId}` shows the profile, the
 AI quality assessment and the RH notes/rating. Row actions edit the profile in a sheet or soft-archive it after confirmation.
-`/workflow` shows the events `workflow_logs` already recorded — live status/candidate counts, average
-`convert`/`extract` duration and the newest steps, filterable by document id. `/ai-chat` ("AI Search")
-turns one sentence into editable filters through `POST /candidates/parse-filters`, then runs that
-same table on **Search**; `/settings` is a localStorage dark-mode toggle.
+`/workflow` requires `view_workflow` (admin by default; other roles are redirected to
+`/dashboard`) and shows the events `workflow_logs` already recorded — live status/candidate counts,
+average `convert`/`extract` duration and the newest steps, filterable by document id. `/ai-chat` ("AI Search")
+requires `ai_search` (admin and recruiter by default; other roles are redirected to `/dashboard`) and
+is a conversation: it keeps the thread, sends it with the current filters to
+`POST /candidates/chat`, shows the assistant's short reply and the criteria it is searching with,
+and reruns that same table each turn. Only your sentences and the filters reach the model — never
+candidate rows; `/settings` is a localStorage dark-mode toggle. `/users` requires
+`manage_users` (sidebar entry hidden otherwise): the Users tab lists logins, creates them, changes
+role or password and deletes them; the Roles & permissions tab toggles the nine permissions per role
+and creates/deletes custom roles. Built-in roles and `admin.manage_users` cannot be removed.
 
 Upload validation uses `%PDF-` magic bytes, not filename or content-type. Re-uploading the same PDF
 returns the existing document. In PowerShell use `curl.exe`; bare `curl` is `Invoke-WebRequest`.
@@ -174,7 +194,7 @@ From `backend/`:
 | `uv run pytest` | Full suite; no Mongo needed |
 | `uv run pytest tests/test_api.py::test_health` | One test |
 | `uv run pytest tests/test_converter.py` | One file (assert on content, not exact whitespace) |
-| `uv run python -m scripts.create_user <user> <password> [--role admin\|recruiter\|guest]` | Create or reset a login; needs Mongo |
+| `uv run python -m scripts.create_user <user> <password> [--role admin\|recruiter\|guest\|custom]` | Create or reset a login; needs Mongo |
 | `uv run python -m scripts.seed` | 100 dummy candidates/documents; idempotent, needs Mongo |
 | `uv run python -m scripts.process_pdfs` | One batch pass over `data/uploads`; `--interval SECONDS` repeats |
 | `uv run python -m scripts.extract_candidates` | Backfill leftover `converted` docs; `--interval SECONDS` repeats |
@@ -192,7 +212,7 @@ deleted and dev is restarted.
 
 ## Data
 
-MongoDB database `rhai`, five collections:
+MongoDB database `rhai`, six collections:
 
 | Collection | Contents |
 |---|---|
@@ -200,11 +220,12 @@ MongoDB database `rhai`, five collections:
 | `candidates` | One per document: contact, skills, experiences, education, languages, extraction metadata, the AI `quality` read, RH feedback (`favorite`, `rh_rating`, `rh_judgment`, `felt_experience`), `dedupe_key`/`duplicate_of` and `archived` |
 | `candidate_profiles` | One per document: richer nested `contact` / `work_experience` / `metadata`, BSON dates |
 | `workflow_logs` | Append-only step events with `pipeline`, `at`, `duration_ms`, optional error/path/reason |
-| `users` | Login records: unique `username`, PBKDF2 `password_hash`, `role` (`admin`/`recruiter`/`guest`) |
+| `users` | Login records: unique `username`, PBKDF2 `password_hash`, `role` (references `roles.name`) |
+| `roles` | Role records: unique `name`, `permissions[]`, `builtin`; the three built-ins are seeded at startup |
 
 Unique indexes cover `documents.sha256`, `candidates.document_id`, `candidate_profiles.document_id`,
-`workflow_logs.{document_id, pipeline, step, at}` and `users.username`; search indexes cover email,
-skills and company.
+`workflow_logs.{document_id, pipeline, step, at}`, `users.username` and `roles.name`; search indexes
+cover email, skills and company.
 Full schema: `backend/docs/database.md`. Never log CV text (PII) to the workflow log.
 
 ## Conventions and gotchas
@@ -234,10 +255,12 @@ Full schema: `backend/docs/database.md`. Never log CV text (PII) to the workflow
   paste them into docs, or log them. `.env.example` contains names and defaults, no real values.
 - No real CV data, candidate names, phone numbers or dates of birth belong in tests, fixtures or docs.
   Tests use dummy data; the profile endpoint deliberately omits phone and date of birth.
-- Auth is a JWT cookie with three roles: `admin` (everything, including hard erase), `recruiter`
-  (everything else) and `guest` (read-only, PII masked). `AUTH_SECRET` is the signing key and must be
-  set in `backend/.env` before the stack leaves localhost. The cookie is not `Secure` because the dev
-  stack is plain HTTP.
+- Auth is a JWT cookie with admin-managed roles and nine permissions (`view`, `view_pii`, `edit`,
+  `upload`, `erase`, `view_archived`, `view_workflow`, `ai_search`, `manage_users`). The built-in `admin`/`recruiter`/`guest` sets are
+  editable, and the token carries the role plus its permissions and a `ver` claim checked against
+  `users.token_version`; a role/permission or password edit bumps that version and forces the
+  affected users to sign in again. `AUTH_SECRET` is the signing key and must be set in
+  `backend/.env` before the stack leaves localhost. The cookie is not `Secure` because the dev stack is plain HTTP.
 
 ## Troubleshooting
 
@@ -258,8 +281,46 @@ Full schema: `backend/docs/database.md`. Never log CV text (PII) to the workflow
 
 ## Interventions by date
 
-Dates come from git history; the 2026-12-05, 2026-12-04, 2026-12-03, 2026-12-01 and 2026-11-30
+Dates come from git history; the 2026-12-06, 2026-12-05, 2026-12-04, 2026-12-03, 2026-12-01 and 2026-11-30
 entries are the current uncommitted worktree (not commits).
+
+### 2026-12-06
+
+- Candidate profile reading: the extracted summary is stripped of Markdown table artifacts
+  (`cleanSummary` in `frontend/lib/candidates.ts`) and split into paragraphs in both the details
+  page and the row sheet, and work history renders as a `Timeline`
+  (`components/ui/timeline.tsx`) instead of a flat list.
+- UI controls now read `session.permissions` instead of `role !== "guest"`: the sidebar hides
+  Archived (`view_archived`), Upload (`upload`), Workflow (`view_workflow`), AI Search (`ai_search`)
+  and Users (`manage_users`); table/details actions use `edit`, the upload form `upload`, the PDF
+  download `view_pii`. An email is now blurred only without `view_pii` — before, it was blurred for
+  everyone, admins included.
+- New `scripts.clean_all --yes`: irreversible wipe of the four data collections and every stored
+  PDF/Markdown copy, archive included; listed with the other Mongo-backed scripts in
+  `backend/AGENTS.md`.
+- New `upload` permission (between `edit` and `erase`): `POST /documents` now requires it instead of
+  `edit`, so a role can upload without editing profiles, and the upload form/sidebar link are hidden
+  without it. `admin` and `recruiter` get it by default; stored role documents must be granted it on
+  the Roles tab because seeding never overwrites admin edits.
+- Role/permission edits now revoke sessions: the JWT carries a `ver` compared on every request with
+  `users.token_version`. Editing a role bumps every holder (`PATCH /roles/{name}`), editing a user or
+  rotating a password bumps that user (`PATCH /users/{username}`, `scripts/create_user.py`), and a
+  deleted user's token is rejected too. The old session gets `401 Session expired, sign in again`;
+  `/users` and `scripts/create_user.py` are the documented ways to change access.
+- `/ai-chat` is now permission-gated: a new `ai_search` permission (in `app/rbac.py` after
+  `view_workflow`, granted to `admin` and `recruiter`, not `guest`), `POST /candidates/chat`
+  requires it, the sidebar hides the AI Search entry without it and `/ai-chat` redirects other roles
+  to `/dashboard`. Existing role documents are not retro-granted, so tick it on the Roles tab (or
+  reseed); the recruiter login keeps working out of the box on a fresh database. Tests: guest gets
+  `403` on chat.
+- `/ai-chat` is a real assistant now: the page keeps the conversation and `POST /candidates/chat`
+  takes `{messages, filters}` → `{reply, filters}`, so "only Rabat", "rated 7+" and "drop the rating"
+  refine the same search instead of replacing it. The prompt reuses `app/nl_filters.py` and
+  `clean_filters`; no candidate data is sent to the provider. The table reruns on every turn, and
+  the thread renders through new `Bubble`/`Message` primitives in `components/ui/`.
+- Text filters are accent- and case-insensitive (`_rx` in `app/routers/candidates.py`), so the
+  assistant's `Fès` finds a CV stored as `Fes` and `ingenieur` finds `Ingénieur`. Before, the same
+  query returned 0 and looked like the search was broken.
 
 ### 2026-12-05
 
@@ -275,6 +336,32 @@ entries are the current uncommitted worktree (not commits).
 - Tests: guest masking + 403 coverage, recruiter sees real values, admin-only erase; `guest_client`/
   `admin_client` fixtures. `uv run pytest -q` → 117 passed; `npm run build` and `npm test` pass.
 - Not built: per-candidate ownership, user management UI, password reset, rate limiting.
+- Landing dashboard: `/login` now redirects to the new `/dashboard` (sidebar "Dashboard"), which
+  reuses `GET /workflow/stats` for four KPI cards (active candidates, documents, success rate,
+  failures) and the per-status pipeline breakdown. No backend change.
+- Admin user management: `app/routers/users.py` adds `GET`/`POST /users` and
+  `PATCH`/`DELETE /users/{username}` behind `require_permissions("manage_users")` — the HTTP twin of
+  `scripts/create_user.py`. The list never returns `password_hash`; create is `409` on a duplicate,
+  passwords must be 8+ characters, deleting your own account answers `400`, and an admin cannot
+  demote themselves out of `manage_users`. The `/users` page lists logins, creates them, edits
+  role/password inline and deletes after confirmation; the sidebar entry only renders for roles with
+  `manage_users` and direct visits redirect to `/dashboard`.
+- Roles & permissions: roles are data in the `roles` collection (`app/rbac.py` seeds `admin`,
+  `recruiter`, `guest` without overwriting edits), each holding any of `view`, `view_pii`, `edit`,
+  `upload`, `erase`, `view_archived`, `view_workflow`, `ai_search`, `manage_users`. `app/routers/roles.py` serves `GET`/`POST /roles` and
+  `PATCH`/`DELETE /roles/{name}`; route guards across documents/candidates now ask for a permission
+  instead of a role name, `GET /auth/me` returns the session's permissions, and PII masking keys on
+  `view_pii`. Editing a role bumps every holder's `token_version`, so existing sessions are revoked. The `/users`
+  page gained a Roles & permissions tab (toggle a permission, create/delete custom roles); built-in
+  roles and `admin.manage_users` are protected, and a role still assigned cannot be deleted.
+  `/workflow/logs` and the `/workflow` page now require `view_workflow` (admin by default) while
+  `/workflow/stats` stays open for the dashboard. Adding a permission to `PERMISSIONS` does not
+  retro-grant it: grant it per role in the Roles tab.
+  Tests: `uv run pytest -q` → 131 passed.
+- Soft-deleted candidates are admin-only: a new `view_archived` permission (admin by default),
+  `GET /candidates?archived=true` answers `403` without it, the sidebar hides the Archived entry and
+  `/candidates/archived` redirects other roles to `/dashboard`. The page already existed; only access
+  changed. Tests: `uv run pytest -q` → 131 passed.
 - Sidebar footer: added the shadcn `Avatar` (`npx shadcn add avatar`, Base UI `base-nova`, no new
   dependency) and grouped Settings/Sign out under a `DropdownMenu` triggered by the avatar row. The
   menu shows `username`/`role`, Settings and a destructive Sign out; the collapsed sidebar keeps an

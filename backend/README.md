@@ -164,7 +164,7 @@ recorded and the loop continues; each file takes one DB write. No args = one man
 | `GET` | `/documents/{id}` | `200` with status and `tokens_used` (LLM total tokens, `0` offline), or `404` for an invalid/unknown ObjectId |
 | `GET` | `/documents/{id}/download` | Streams the stored PDF as an attachment; `404` if the file is missing |
 | `GET` | `/candidates` | Paginated list, every criterion AND-ed: `q,name,email,phone,skills(repeatable = must have all),company,role,school,degree,language,certification,city,country,summary,source_language,extraction_model,judgment,notes,min_rating,max_rating,min_quality,max_quality,imported_from,imported_to,favorite,archived,page,page_size` (built by `_filter_query`; `archived=true` lists soft-removed ones) |
-| `POST` | `/candidates/parse-filters` | `{query}` → `{filters}`: one LLM prompt (`app/nl_filters.py`) proposes those same keys, sanitized; runs no search. `503` when `LLM_ENABLED=false`, `502` on a provider error |
+| `POST` | `/candidates/chat` | `{messages, filters}` → `{reply, filters}`: one LLM prompt (`app/nl_filters.py`) keeps the conversational filters, sanitized; runs no search. Needs `ai_search`; `503` when `LLM_ENABLED=false`, `502` on a provider error |
 | `GET` / `PUT` | `/candidates/{document_id}/profile` | Reduced profile view / edit it in place in both collections |
 | `PATCH` | `/candidates/{document_id}/favorite` | `{favorite: bool}`, persisted on the candidate |
 | `PATCH` | `/candidates/{document_id}/feedback` | `{felt_experience, rh_judgment, rh_rating}` (0–10), RH notes on the candidate |
@@ -320,7 +320,7 @@ Open work, roughly in pipeline order:
       the offline parser. Unknown fields stay `None`.
 - [x] **`/candidates` endpoint:** paginated list with AND-ed filters (`_filter_query`), server-side
       favorites, RH feedback, reduced profile GET/PUT, soft-archive and hard erase, plus
-      `POST /candidates/parse-filters` for sentence-to-filter parsing.
+      `POST /candidates/chat` for the conversational filter assistant.
 - [ ] **OCR:** handle `needs_ocr` documents (scanned PDFs with no text layer); calibrate
       `looks_scanned()` (200 chars) on real CVs first.
 - [x] **Retry cap:** a stale claim is requeued up to `MAX_ATTEMPTS` (3), then the document becomes

@@ -2,8 +2,9 @@
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.auth import require_permissions
 from app.db import get_db
 from app.models import DocumentStatus
 
@@ -25,7 +26,7 @@ def _to_log(doc: dict) -> dict:
     }
 
 
-@router.get("/logs")
+@router.get("/logs", dependencies=[Depends(require_permissions("view_workflow"))])
 async def list_logs(document_id: str | None = None, limit: int = 50) -> list[dict]:
     query: dict = {}
     if document_id is not None:

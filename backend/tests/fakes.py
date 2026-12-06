@@ -196,3 +196,4 @@ class FakeDB:
         self.candidate_profiles = FakeCollection()
         self.workflow_logs = FakeCollection()
         self.users = FakeCollection()
+        self.roles = FakeCollection()

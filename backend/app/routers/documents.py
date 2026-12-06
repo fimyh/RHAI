@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, Upload
 from fastapi.responses import FileResponse
 
 from app import config
-from app.auth import require_roles
+from app.auth import require_permissions
 from app.db import get_db
 from app.models import DocumentResponse, DocumentStatus
 from app.workflow_log import record
@@ -38,7 +38,7 @@ def _to_response(doc: dict, mask: bool = False) -> DocumentResponse:
     "",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=DocumentResponse,
-    dependencies=[Depends(require_roles("admin", "recruiter"))],
+    dependencies=[Depends(require_permissions("upload"))],
 )
 async def upload_document(file: UploadFile, response: Response) -> DocumentResponse:
     data = await file.read(config.MAX_UPLOAD_BYTES + 1)
@@ -93,7 +93,7 @@ async def list_documents(request: Request) -> list[DocumentResponse]:
         .limit(100)
         .to_list(length=100)
     )
-    mask = request.state.role == "guest"
+    mask = "view_pii" not in request.state.permissions
     return [_to_response(doc, mask=mask) for doc in docs]
 
 
@@ -106,10 +106,10 @@ async def get_document(document_id: str, request: Request) -> DocumentResponse:
     doc = await get_db().documents.find_one({"_id": oid})
     if doc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
-    return _to_response(doc, mask=request.state.role == "guest")
+    return _to_response(doc, mask="view_pii" not in request.state.permissions)
 
 
-@router.get("/{document_id}/download", dependencies=[Depends(require_roles("admin", "recruiter"))])
+@router.get("/{document_id}/download", dependencies=[Depends(require_permissions("view_pii"))])
 async def download_document(document_id: str) -> FileResponse:
     try:
         oid = ObjectId(document_id)

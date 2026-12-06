@@ -242,3 +242,19 @@ export function scoreBadgeClass(score: number): string {
   if (score <= 8) return "bg-lime-500 text-black";
   return "bg-green-600 text-white";
 }
+
+// Strips markdown table artifacts (pipes, separator rows) and normalizes whitespace so an
+// extracted CV summary reads as plain text instead of raw "| --- |" table syntax.
+export function cleanSummary(text: string): string {
+  return text
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/\|/g, " ")
+        .replace(/[-:\s]{3,}/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter(Boolean)
+    .join("\n");
+}

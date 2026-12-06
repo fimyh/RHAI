@@ -39,7 +39,7 @@ export default function LoginPage() {
         );
         return;
       }
-      router.replace("/");
+      router.replace("/dashboard");
       router.refresh();
     } catch {
       setError("Cannot reach the API.");

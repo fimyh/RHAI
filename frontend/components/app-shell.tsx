@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { AppSidebar } from "@/components/app-sidebar";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 
-export type Session = { username: string; role: string };
+export type Session = { username: string; role: string; permissions: string[] };
 
 const SessionContext = createContext<Session | null>(null);
 
@@ -20,9 +20,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isLogin = pathname === "/login";
   const [session, setSession] = useState<Session | null>(null);
 
+  // Re-check on every navigation: a role/permission edit revokes the old token server-side.
   useEffect(() => {
     if (isLogin) return;
-    setSession(null);
     let active = true;
     fetch("/api/auth/me", { cache: "no-store" })
       .then((response) => {
@@ -38,7 +38,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [isLogin, router]);
+  }, [isLogin, pathname, router]);
 
   if (isLogin) return <>{children}</>;
 

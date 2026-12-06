@@ -2,6 +2,7 @@ from pymongo import AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.config import MONGO_DB, MONGO_URL
+from app.rbac import DEFAULT_ROLE_PERMISSIONS
 
 _client: AsyncMongoClient | None = None
 
@@ -35,6 +36,14 @@ async def ensure_indexes() -> None:
     )
     await db.workflow_logs.create_index([("step", 1), ("status", 1), ("at", -1)])
     await db.users.create_index("username", unique=True)
+    await db.roles.create_index("name", unique=True)
+    # Built-in roles stay editable: only insert when missing, never overwrite an admin's changes.
+    for name, permissions in DEFAULT_ROLE_PERMISSIONS.items():
+        await db.roles.update_one(
+            {"name": name},
+            {"$setOnInsert": {"name": name, "permissions": permissions, "builtin": True}},
+            upsert=True,
+        )
 
 
 async def close() -> None:

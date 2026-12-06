@@ -60,7 +60,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import type { CandidateFilters, CandidateListItem, CandidateProfile } from "@/lib/candidates";
-import { completenessBadgeClass, completenessSummary, listCompleteness, scoreBadgeClass } from "@/lib/candidates";
+import { completenessBadgeClass, completenessSummary, cleanSummary, listCompleteness, profileCompleteness, scoreBadgeClass } from "@/lib/candidates";
 import {
   deleteCandidate,
   getCandidateProfile,
@@ -138,8 +138,8 @@ function ProfileDetails({
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
-  const role = useSession()?.role ?? "guest";
-  const canEdit = role !== "guest";
+  const canEdit = (useSession()?.permissions ?? []).includes("edit");
+  const canSeePii = (useSession()?.permissions ?? []).includes("view_pii");
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -381,12 +381,28 @@ function ProfileDetails({
             <section className="flex flex-col gap-1">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Contact</h3>
               <p className="text-sm">
-                <span className="select-none blur-[3px]" title="Hidden for guests">
+                <span
+                  className={canSeePii ? undefined : "select-none blur-[3px]"}
+                  title={canSeePii ? undefined : "Hidden for guests"}
+                >
                   {display(profile.contact.email)}
                 </span>{" "}
                 · {place(profile.contact.location)}
               </p>
             </section>
+
+            {profile.summary?.trim() ? (
+              <section className="flex flex-col gap-1">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Summary</h3>
+                <div className="flex flex-col gap-2 text-sm">
+                  {cleanSummary(profile.summary).split("\n").filter(Boolean).map((para, index) => (
+                    <p key={index} className="text-sm leading-relaxed">
+                      {para}
+                    </p>
+                  ))}
+                </div>
+              </section>
+            ) : null}
 
             <section className="flex flex-col gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Experience</h3>
@@ -501,7 +517,7 @@ function CandidateActions({
   onChanged: () => void;
 }) {
   const router = useRouter();
-  const role = useSession()?.role ?? "guest";
+  const canEdit = (useSession()?.permissions ?? []).includes("edit");
   const [open, setOpen] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
@@ -565,7 +581,7 @@ function CandidateActions({
           >
             <EyeIcon />
           </Button>
-          {role !== "guest" ? (
+          {canEdit ? (
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -766,6 +782,8 @@ export function CandidatesTable({
   // Lets the filter section above show the match count without a second request.
   onTotal?: (total: number) => void;
 }) {
+  const router = useRouter();
+  const canViewArchived = (useSession()?.permissions ?? []).includes("view_archived");
   const [data, setData] = React.useState<CandidateListItem[]>([]);
   const [total, setTotal] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
@@ -810,10 +828,14 @@ export function CandidatesTable({
   );
 
   React.useEffect(() => {
+    if (archivedOnly && !canViewArchived) {
+      router.replace("/dashboard");
+      return;
+    }
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
-  }, [load]);
+  }, [load, archivedOnly, canViewArchived, router]);
 
   const table = useTable({
     features,
@@ -825,6 +847,10 @@ export function CandidatesTable({
 
   const rows = table.getRowModel().rows;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  if (archivedOnly && !canViewArchived) {
+    return <p className="text-sm text-muted-foreground">Admins only. Redirecting.</p>;
+  }
 
   return (
     <Card className="border-transparent bg-transparent shadow-none ring-0">
@@ -842,10 +868,7 @@ export function CandidatesTable({
           ) : favoritesOnly ? (
             "Candidates marked as favorites in the candidates collection."
           ) : (
-            <>
-              Extracted candidates from <code>candidates</code>; open a profile for the normalized{" "}
-              <code>candidate_profiles</code> view.
-            </>
+            "Every processed CV, one row per person. Open a profile for contact details, work history, skills, languages and the AI quality read."
           )}
         </CardDescription>
         <CardAction>

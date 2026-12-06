@@ -1,4 +1,19 @@
-from app.nl_filters import clean_filters
+from app.nl_filters import _user_prompt, clean_filters
+
+
+def test_user_prompt_carries_the_thread_and_current_filters():
+    prompt = _user_prompt(
+        [
+            {"role": "user", "content": "QA in Rabat"},
+            {"role": "assistant", "content": "Searching Rabat."},
+            {"role": "user", "content": "and rated 7 or more"},
+        ],
+        {"city": "Rabat"},
+    )
+    assert "user: QA in Rabat" in prompt
+    assert "assistant: Searching Rabat." in prompt
+    assert "user: and rated 7 or more" in prompt
+    assert '"city": "Rabat"' in prompt
 
 
 def test_clean_filters_keeps_known_keys_and_coerces_types():

@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from app import config
 from app.auth import COOKIE_NAME, DUMMY_HASH, create_token, verify_password
 from app.db import get_db
+from app.rbac import permissions_for_role
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -17,13 +18,16 @@ class LoginRequest(BaseModel):
 
 @router.post("/login")
 async def login(payload: LoginRequest, response: Response) -> dict[str, str]:
-    user = await get_db().users.find_one({"username": payload.username})
+    db = get_db()
+    user = await db.users.find_one({"username": payload.username})
     stored = user["password_hash"] if user else DUMMY_HASH
     if not verify_password(payload.password, stored) or user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid username or password")
+    role = user.get("role", "recruiter")
+    permissions = await permissions_for_role(db, role)
     response.set_cookie(
         COOKIE_NAME,
-        create_token(payload.username, user.get("role", "recruiter")),
+        create_token(payload.username, role, permissions, user.get("token_version", 0)),
         max_age=config.AUTH_TOKEN_TTL_MINUTES * 60,
         httponly=True,
         samesite="lax",
@@ -32,12 +36,16 @@ async def login(payload: LoginRequest, response: Response) -> dict[str, str]:
         secure=False,
         path="/",
     )
-    return {"username": payload.username, "role": user.get("role", "recruiter")}
+    return {"username": payload.username, "role": role}
 
 
 @router.get("/me")
-async def me(request: Request) -> dict[str, str]:
-    return {"username": request.state.user, "role": request.state.role}
+async def me(request: Request) -> dict[str, object]:
+    return {
+        "username": request.state.user,
+        "role": request.state.role,
+        "permissions": list(request.state.permissions),
+    }
 
 
 @router.post("/logout")

@@ -20,14 +20,32 @@ def test_verify_rejects_garbage():
 
 def test_token_roundtrip():
     token = auth.create_token("tester", "guest")
-    assert auth.decode_token(token) == ("tester", "guest")
+    assert auth.decode_token(token) == ("tester", "guest", ["view"], 0)
+    assert auth.decode_token(auth.create_token("tester", "guest", version=3))[3] == 3
 
 
 def test_token_without_role_is_a_recruiter():
     token = jwt.encode(
         {"sub": "tester"}, config.AUTH_SECRET, algorithm=auth.ALGORITHM
     )
-    assert auth.decode_token(token) == ("tester", auth.DEFAULT_ROLE)
+    assert auth.decode_token(token) == (
+        "tester",
+        auth.DEFAULT_ROLE,
+        ["view", "view_pii", "edit", "upload", "ai_search"],
+        0,
+    )
+
+
+def test_token_without_permissions_uses_the_role_defaults():
+    token = jwt.encode(
+        {"sub": "tester", "role": "admin"}, config.AUTH_SECRET, algorithm=auth.ALGORITHM
+    )
+    assert auth.decode_token(token) == (
+        "tester",
+        "admin",
+        ["view", "view_pii", "edit", "upload", "erase", "view_archived", "view_workflow", "ai_search", "manage_users"],
+        0,
+    )
 
 
 def test_tampered_token_is_rejected():

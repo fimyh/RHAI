@@ -6,16 +6,19 @@ import {
   ArchiveIcon,
   BotIcon,
   FileTextIcon,
+  LayoutDashboardIcon,
   LogOutIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
   StarIcon,
   UploadIcon,
+  UserCogIcon,
   UsersIcon,
   WorkflowIcon,
   type LucideIcon,
 } from "lucide-react";
 import type { Session } from "@/components/app-shell";
+import type { Permission } from "@/lib/users";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -47,10 +50,12 @@ type NavItem = {
   title: string;
   href: string;
   icon: LucideIcon;
-  children?: { title: string; href: string; icon?: LucideIcon }[];
+  requires?: Permission;
+  children?: { title: string; href: string; icon?: LucideIcon; requires?: Permission }[];
 };
 
 const NAV: NavItem[] = [
+  { title: "Dashboard", href: "/dashboard", icon: LayoutDashboardIcon },
   {
     title: "Candidates",
     href: "/candidates",
@@ -58,22 +63,24 @@ const NAV: NavItem[] = [
     children: [
       { title: "Filters", href: "/candidates/filters", icon: SlidersHorizontalIcon },
       { title: "Favorites", href: "/candidates/favorites", icon: StarIcon },
-      { title: "Archived", href: "/candidates/archived", icon: ArchiveIcon },
+      { title: "Archived", href: "/candidates/archived", icon: ArchiveIcon, requires: "view_archived" },
     ],
   },
   {
     title: "Documents",
     href: "/documents",
     icon: FileTextIcon,
-    children: [{ title: "Upload", href: "/", icon: UploadIcon }],
+    children: [{ title: "Upload", href: "/", icon: UploadIcon, requires: "upload" }],
   },
-  { title: "Workflow", href: "/workflow", icon: WorkflowIcon },
-  { title: "AI Search", href: "/ai-chat", icon: BotIcon },
+  { title: "Workflow", href: "/workflow", icon: WorkflowIcon, requires: "view_workflow" },
+  { title: "AI Search", href: "/ai-chat", icon: BotIcon, requires: "ai_search" },
+  { title: "Users", href: "/users", icon: UserCogIcon, requires: "manage_users" },
 ];
 
 export function AppSidebar({ session }: { session: Session }) {
   const pathname = usePathname();
   const router = useRouter();
+  const permissions = session.permissions ?? [];
 
   async function signOut() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -96,35 +103,42 @@ export function AppSidebar({ session }: { session: Session }) {
           <SidebarGroupLabel>Workspace</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {NAV.map(({ title, href, icon: Icon, children }) => (
-                <SidebarMenuItem key={title}>
-                  <SidebarMenuButton
-                    render={<Link href={href} />}
-                    isActive={pathname === href || pathname.startsWith(`${href}/`)}
-                    tooltip={title}
-                  >
-                    <Icon />
-                    <span className="group-data-[collapsible=icon]:hidden">{title}</span>
-                  </SidebarMenuButton>
-                  {children?.length ? (
-                    <SidebarMenuSub>
-                      {children.map((child) => (
-                        <SidebarMenuSubItem key={child.href}>
-                          <SidebarMenuSubButton
-                            render={<Link href={child.href} />}
-                            isActive={pathname === child.href}
-                          >
-                            {child.icon ? (
-                              <child.icon className="size-3.5" aria-hidden="true" />
-                            ) : null}
-                            <span>{child.title}</span>
-                          </SidebarMenuSubButton>
-                        </SidebarMenuSubItem>
-                      ))}
-                    </SidebarMenuSub>
-                  ) : null}
-                </SidebarMenuItem>
-              ))}
+              {NAV.filter(({ requires }) => !requires || permissions.includes(requires)).map(
+                ({ title, href, icon: Icon, children }) => {
+                  const visibleChildren = children?.filter(
+                    ({ requires }) => !requires || permissions.includes(requires),
+                  );
+                  return (
+                    <SidebarMenuItem key={title}>
+                      <SidebarMenuButton
+                        render={<Link href={href} />}
+                        isActive={pathname === href || pathname.startsWith(`${href}/`)}
+                        tooltip={title}
+                      >
+                        <Icon />
+                        <span className="group-data-[collapsible=icon]:hidden">{title}</span>
+                      </SidebarMenuButton>
+                      {visibleChildren?.length ? (
+                        <SidebarMenuSub>
+                          {visibleChildren.map((child) => (
+                            <SidebarMenuSubItem key={child.href}>
+                              <SidebarMenuSubButton
+                                render={<Link href={child.href} />}
+                                isActive={pathname === child.href}
+                              >
+                                {child.icon ? (
+                                  <child.icon className="size-3.5" aria-hidden="true" />
+                                ) : null}
+                                <span>{child.title}</span>
+                              </SidebarMenuSubButton>
+                            </SidebarMenuSubItem>
+                          ))}
+                        </SidebarMenuSub>
+                      ) : null}
+                    </SidebarMenuItem>
+                  );
+                },
+              )}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>

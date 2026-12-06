@@ -134,7 +134,7 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 });
 
 export default function Home() {
-  const canEdit = (useSession()?.role ?? "guest") !== "guest";
+  const canUpload = (useSession()?.permissions ?? []).includes("upload");
   const [files, setFiles] = useState<File[]>([]);
   const [doc, setDoc] = useState<DocumentResponse | null>(null);
   const [batch, setBatch] = useState<DocumentResponse[]>([]);
@@ -355,7 +355,7 @@ export default function Home() {
         </p>
       </div>
 
-      {canEdit ? (
+      {canUpload ? (
       <Card className="min-w-0">
         <form onSubmit={submit}>
           <CardHeader>
@@ -450,10 +450,8 @@ export default function Home() {
       ) : (
         <Card className="min-w-0">
           <CardHeader>
-            <CardTitle>Read-only guest</CardTitle>
-            <CardDescription>
-              Your account can browse candidates but cannot upload, edit or download CVs.
-            </CardDescription>
+            <CardTitle>Upload not allowed</CardTitle>
+            <CardDescription>Your account does not have the upload permission.</CardDescription>
           </CardHeader>
         </Card>
       )}

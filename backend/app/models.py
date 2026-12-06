@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -153,8 +154,16 @@ class FavoriteUpdate(BaseModel):
     favorite: bool
 
 
-class NLQuery(BaseModel):
-    query: str = Field(min_length=1, max_length=1000)
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    """The whole thread plus the filters it produced, so the model refines instead of re-parsing."""
+
+    messages: list[ChatMessage] = Field(min_length=1, max_length=30)
+    filters: dict = Field(default_factory=dict)
 
 
 class RHFeedbackUpdate(BaseModel):
