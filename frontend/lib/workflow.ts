@@ -26,6 +26,17 @@ export async function getWorkflowStats(signal?: AbortSignal): Promise<WorkflowSt
   return (await response.json()) as WorkflowStats;
 }
 
+export type UploadCount = {
+  date: string;
+  count: number;
+};
+
+export async function getUploadsOverTime(days?: number, signal?: AbortSignal): Promise<UploadCount[]> {
+  const response = await fetch(`/api/workflow/uploads?days=${days ?? 30}`, { cache: "no-store", signal });
+  if (!response.ok) throw new Error(`Uploads request failed (${response.status})`);
+  return (await response.json()) as UploadCount[];
+}
+
 export async function listWorkflowLogs(
   documentId?: string,
   signal?: AbortSignal,

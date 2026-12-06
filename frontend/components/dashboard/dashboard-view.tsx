@@ -9,7 +9,8 @@ import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { DocumentStatus } from "@/lib/documents";
-import { type WorkflowStats, getWorkflowStats } from "@/lib/workflow";
+import { type WorkflowStats, getWorkflowStats, getUploadsOverTime } from "@/lib/workflow";
+import { UploadsChart, type UploadOverTime } from "@/components/chart-uploads";
 
 const STATUS_ORDER: DocumentStatus[] = [
   "queued",
@@ -49,6 +50,7 @@ function Stat({
 export function DashboardView() {
   const [stats, setStats] = React.useState<WorkflowStats | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [uploads, setUploads] = React.useState<UploadOverTime[]>([]);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -57,6 +59,12 @@ export function DashboardView() {
       .catch((cause) => {
         if (controller.signal.aborted) return;
         setError(cause instanceof Error ? cause.message : "Failed to load the dashboard");
+      });
+    getUploadsOverTime(30, controller.signal)
+      .then(setUploads)
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        console.error("Uploads over time error:", cause);
       });
     return () => controller.abort();
   }, []);
@@ -141,17 +149,30 @@ export function DashboardView() {
         </Card>
       ) : null}
 
-      <div className="flex flex-wrap gap-2">
-        <Link href="/candidates" className={buttonVariants({ variant: "outline", size: "sm" })}>
-          Candidates
-        </Link>
-        <Link href="/documents" className={buttonVariants({ variant: "outline", size: "sm" })}>
-          Documents
-        </Link>
-        <Link href="/workflow" className={buttonVariants({ variant: "outline", size: "sm" })}>
-          Workflow log
-        </Link>
-      </div>
+      {/* Uploads over time chart */}
+      <Card size="sm">
+        <CardHeader>
+          <CardTitle>Uploads over time</CardTitle>
+          <CardDescription>Number of documents uploaded per day (last 30 days)</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <UploadsChart uploads={uploads} />
+        </CardContent>
+      </Card>
+
+      {stats && byStatus ? (
+        <div className="flex flex-wrap gap-2">
+          <Link href="/candidates" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            Candidates
+          </Link>
+          <Link href="/documents" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            Documents
+          </Link>
+          <Link href="/workflow" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            Workflow log
+          </Link>
+        </div>
+      ) : null}
     </div>
   );
 }

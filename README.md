@@ -285,8 +285,18 @@ Full schema: `backend/docs/database.md`. Never log CV text (PII) to the workflow
 
 ## Interventions by date
 
-Dates come from git history; the 2026-12-06, 2026-12-05, 2026-12-04, 2026-12-03, 2026-12-01 and 2026-11-30
-entries are the current uncommitted worktree (not commits).
+Dates come from git history; the 2026-12-07 entry is the current uncommitted worktree (not a commit).
+
+### 2026-12-07
+
+- Login page rebuilt from the shadcn `login-05` block (`npx shadcn@latest add login-05`): the form
+  moved to `components/login-form.tsx` on `FieldGroup`/`Field`/`FieldError`, the card was dropped and
+  the page is now the block's centered `min-h-svh` column. Adapted to RHAI: username + password
+  (there is no social login), the RHAI mark instead of the Acme placeholder, the same
+  `POST /api/auth/login` → `/dashboard` flow with the error shown under the fields, and the block's
+  sign-up/Apple/Google/terms placeholders dropped (no such endpoints). Verified live: a wrong
+  password shows "Invalid username or password.", a real login lands on `/dashboard`.
+  `npx tsc --noEmit` clean.
 
 ### 2026-12-06
 

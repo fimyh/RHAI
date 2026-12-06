@@ -74,3 +74,42 @@ async def workflow_stats() -> dict:
             step: round(sum(values) / len(values)) for step, values in durations.items()
         },
     }
+
+
+@router.get("/uploads")
+async def uploads_over_time(days: int = 30) -> list[dict]:
+    """Return upload counts per day for the last N days (default 30)."""
+    from datetime import UTC, datetime, timedelta
+
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    docs = await (
+        get_db()
+        .documents.find(
+            {"created_at": {"$gte": cutoff}, "archived": {"$ne": True}},
+            {"created_at": 1},
+        )
+        .to_list(length=None)
+    )
+
+    # Group by date (YYYY-MM-DD)
+    counts: dict[str, int] = {}
+    for doc in docs:
+        created = doc.get("created_at")
+        if created is None:
+            continue
+        # Handle both datetime and string timestamps
+        if isinstance(created, str):
+            try:
+                created = datetime.fromisoformat(created.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        date_key = created.strftime("%Y-%m-%d")
+        counts[date_key] = counts.get(date_key, 0) + 1
+
+    # Fill in missing days with 0
+    result = []
+    for i in range(days - 1, -1, -1):
+        date = (datetime.now(UTC) - timedelta(days=i)).strftime("%Y-%m-%d")
+        result.append({"date": date, "count": counts.get(date, 0)})
+
+    return result
