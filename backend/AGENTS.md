@@ -20,7 +20,7 @@ uv run python -m scripts.process_pdfs  # manual one pass; --interval SECONDS rep
 uv run python -m scripts.extract_candidates  # backfill converted docs; --interval SECONDS repeats; --force refreshes existing candidates/profiles in place
 uv run python -m scripts.check_extraction  # read-only quality gate over the live corpus; exits 1 on a shell candidate
 uv run python -m scripts.create_user <username> <password> [--role admin|recruiter|guest|<custom>]  # create or reset a login; needs Mongo
-uv run python -m scripts.clean_all --yes  # wipe ALL documents/candidates/profiles/workflow_logs and every .pdf/.md file (incl. archive); needs Mongo
+uv run python -m scripts.clean_all --yes  # wipe ALL documents/candidates/profiles/workflow_logs/audit_logs and every .pdf/.md file (incl. archive); needs Mongo
 uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 ```
 
@@ -81,6 +81,12 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   worker claim/convert/extract, batch and backfill). Events carry `pipeline`, `at`, `duration_ms`
   and optional error/path/reason; unique `{document_id, pipeline, step, at}` makes replay safe.
   Never log CV text there.
+- `audit_logs` (`app/audit.py`) is the user-action trail, separate from `workflow_logs`: the auth
+  middleware records every authenticated request, reads included (method, path, status, IP), and
+  `POST /auth/login` records both success and failure with the attempted username. Query strings and
+  bodies are never stored (PII); `/auth/me`, `GET /documents/{id}` (upload poll) and `GET /audit/logs`
+  are the only skips, so polling cannot flood the trail. `GET /audit/logs` and the `/audit` page read
+  it behind `manage_users`; `scripts.clean_all` wipes it.
 - `CVProfile` scalars stay optional (`T | None = None`); never invent a value in a default, or you
   fabricate a candidate. Capture every CV section present, including `certifications`. Never log CV
   text (PII). Re-extraction uses `scripts/extract_candidates.py --force`, which updates the candidate

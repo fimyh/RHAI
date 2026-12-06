@@ -8,6 +8,7 @@ import {
   FileTextIcon,
   LayoutDashboardIcon,
   LogOutIcon,
+  ScrollTextIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
   StarIcon,
@@ -75,6 +76,7 @@ const NAV: NavItem[] = [
   { title: "Workflow", href: "/workflow", icon: WorkflowIcon, requires: "view_workflow" },
   { title: "AI Search", href: "/ai-chat", icon: BotIcon, requires: "ai_search" },
   { title: "Users", href: "/users", icon: UserCogIcon, requires: "manage_users" },
+  { title: "Audit log", href: "/audit", icon: ScrollTextIcon, requires: "manage_users" },
 ];
 
 export function AppSidebar({ session }: { session: Session }) {

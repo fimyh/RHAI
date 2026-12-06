@@ -172,6 +172,7 @@ recorded and the loop continues; each file takes one DB write. No args = one man
 | `DELETE` | `/candidates/{document_id}/erase` | Hard remove: delete all three records + `workflow_logs` and every PDF/markdown copy (upload, `extracted_md/`, batch markdown, `archive/`) |
 | `GET` | `/workflow/logs` | Newest workflow events; `document_id=` filters, `limit=` caps the page (default 50, max 500) |
 | `GET` | `/workflow/stats` | Live counts by document status, active candidates, event/failure totals, average `convert`/`extract` duration |
+| `GET` | `/audit/logs` | Newest signed-in user actions, reads included (`at`, `username`, `role`, `method`, `path`, `status`, `ip`); `username=` filters, `limit=` defaults 100 (max 500). Needs `manage_users`; `/auth/me`, the upload status poll and this endpoint itself are not recorded |
 | `GET` | `/docs`, `/redoc`, `/openapi.json` | FastAPI-generated docs |
 
 Every route except `/health`, `/auth/login`, `/docs`, `/redoc` and `/openapi.json` requires the
@@ -240,7 +241,7 @@ POST /documents (202, status=queued, raw PDF saved)
 
 ## Data
 
-MongoDB database `rhai` (env `MONGO_DB`), five collections:
+MongoDB database `rhai` (env `MONGO_DB`), seven collections:
 
 - `documents`: unique `sha256`, status/`claimed_at` queue, `storage_ref`, `markdown`,
   `md_backup_ref`, `md_storage_ref`, `steps` (including `md_backup_saved`), `attempts`, `error`,
@@ -255,20 +256,23 @@ MongoDB database `rhai` (env `MONGO_DB`), five collections:
 - `workflow_logs`: one append-only event per workflow step (`queued`, `converting`, `convert`,
   `md_backup_saved`, `extract`, `candidate_saved`, `profile_saved`, final `status`), with `pipeline`,
   `at`, `duration_ms` and optional error/path/reason for metrics.
-- `users`: login records — unique `username`, PBKDF2 `password_hash`, `role`
-  (`admin`/`recruiter`/`guest`), timestamps.
+- `users`: login records — unique `username`, PBKDF2 `password_hash`, `role`, timestamps.
+- `roles`: admin-managed permission sets — unique `name`, `permissions[]`, `builtin`; the three
+  built-ins are seeded at startup without overwriting edits.
+- `audit_logs`: append-only user actions — `at`, `username`, `role`, `method`, `path`, `status`,
+  `ip`. Written by the auth middleware and login route; query strings and bodies are never stored.
 
 Indexes created at startup: `documents.sha256` (unique), `documents.{status, created_at}`,
 `candidates.document_id` (unique), `candidates.email`, `candidates.skills`,
 `candidate_profiles.document_id` (unique), `candidate_profiles.contact.email`,
 `candidate_profiles.skills`, `candidate_profiles.work_experience.company`,
 `workflow_logs.{document_id, pipeline, step, at}` (unique), `workflow_logs.{step, status, at}`,
-`users.username` (unique).
+`users.username` (unique), `roles.name` (unique), `audit_logs.at` (newest first).
 Full schema and design rationale: `docs/database.md`.
 
 ## Tests
 
-- `uv run pytest` — 110 tests, all passing; no database needed: API/worker/batch/extraction tests patch
+- `uv run pytest` — 145 tests, all passing; no database needed: API/worker/batch/extraction tests patch
   DB calls to the in-memory `tests/fakes.py`; API tests use `ASGITransport` (lifespan skipped) and the
   `client` fixture logs in first.
 - `tests/test_converter.py` reads `tests/fixtures/sample.pdf` and asserts extracted content; it
@@ -284,6 +288,8 @@ Full schema and design rationale: `docs/database.md`.
 | `app/routers/auth.py` | `/auth/login`, `/auth/me`, `/auth/logout` |
 | `app/routers/documents.py` | Upload and status endpoints |
 | `app/routers/workflow.py` | Read-only `/workflow/logs` and `/workflow/stats` over `workflow_logs` |
+| `app/audit.py` | One audit row per authenticated request (noise routes skipped); called from the middleware and login |
+| `app/routers/audit.py` | Read-only `/audit/logs` over `audit_logs` (needs `manage_users`) |
 | `app/worker.py` | Claims queued docs, converts, extracts and stores the candidate |
 | `app/converter.py` | `DocumentConverter` seam, `MarkItDownConverter`, `looks_scanned()` |
 | `app/extraction.py` | `CVExtractor` seam, factory, offline parser and LLM fallback wrapper |

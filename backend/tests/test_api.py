@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from app.converter import looks_scanned
 from app.main import app
 from app.routers import auth as auth_router
 from app.routers import (
+    audit as audit_router,
     auth as auth_router,
     candidates,
     documents,
@@ -34,6 +35,7 @@ def db(monkeypatch):
     monkeypatch.setattr(users_router, "get_db", lambda: fake)
     monkeypatch.setattr(roles_router, "get_db", lambda: fake)
     monkeypatch.setattr(auth_router, "get_db", lambda: fake)
+    monkeypatch.setattr(audit_router, "get_db", lambda: fake)
     # The auth middleware now reads `users.token_version` on every request.
     monkeypatch.setattr(main_module, "get_db", lambda: fake)
     return fake
@@ -1032,3 +1034,53 @@ async def test_role_guards_and_validation(admin_client, db):
     await db.users.delete_one({"username": "temp-user"})
     assert (await admin_client.delete("/roles/temp")).status_code == 200
 
+
+
+async def test_audit_logs_are_admin_only(client, admin_client):
+    assert (await client.get("/audit/logs")).status_code == 403
+    assert (await admin_client.get("/audit/logs")).status_code == 200
+
+
+async def test_audit_records_mutations_and_logins(admin_client):
+    await _upload(admin_client)
+    entries = (await admin_client.get("/audit/logs")).json()
+    actions = {
+        (entry["method"], entry["path"], entry["status"], entry["username"], entry["role"])
+        for entry in entries
+    }
+    assert ("POST", "/documents", 202, "boss", "admin") in actions
+    assert ("POST", "/auth/login", 200, "boss", "admin") in actions
+
+
+async def test_failed_login_is_audited(anonymous_client, db):
+    response = await anonymous_client.post(
+        "/auth/login", json={"username": "tester", "password": "wrong"}
+    )
+    assert response.status_code == 401
+    entry = db.audit_logs.docs[-1]
+    assert (entry["username"], entry["role"], entry["status"]) == ("tester", None, 401)
+
+
+async def test_reads_are_audited(client, db):
+    before = len(db.audit_logs.docs)
+    assert (await client.get("/candidates")).status_code == 200
+    assert len(db.audit_logs.docs) == before + 1
+    entry = db.audit_logs.docs[-1]
+    assert (entry["method"], entry["path"], entry["username"]) == (
+        "GET",
+        "/candidates",
+        "tester",
+    )
+
+
+async def test_session_probe_and_upload_poll_are_not_audited(client, db):
+    before = len(db.audit_logs.docs)
+    assert (await client.get("/auth/me")).status_code == 200
+    assert (await client.get("/documents/000000000000000000000000")).status_code == 404
+    assert len(db.audit_logs.docs) == before
+
+
+async def test_audit_page_does_not_audit_itself(admin_client, db):
+    before = len(db.audit_logs.docs)
+    assert (await admin_client.get("/audit/logs")).status_code == 200
+    assert len(db.audit_logs.docs) == before

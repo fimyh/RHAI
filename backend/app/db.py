@@ -37,6 +37,7 @@ async def ensure_indexes() -> None:
     await db.workflow_logs.create_index([("step", 1), ("status", 1), ("at", -1)])
     await db.users.create_index("username", unique=True)
     await db.roles.create_index("name", unique=True)
+    await db.audit_logs.create_index([("at", -1)])
     # Built-in roles stay editable: only insert when missing, never overwrite an admin's changes.
     for name, permissions in DEFAULT_ROLE_PERMISSIONS.items():
         await db.roles.update_one(

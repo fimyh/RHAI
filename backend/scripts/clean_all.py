@@ -2,9 +2,9 @@
 
     uv run python -m scripts.clean_all --yes
 
-Deletes all rows from `documents`, `candidates`, `candidate_profiles` and
-`workflow_logs` (archived records included), then removes every `.pdf` and
-`.md` file from `data/uploads/`, `extracted_md/`, `data/markdown/` and
+Deletes all rows from `documents`, `candidates`, `candidate_profiles`,
+`workflow_logs` and `audit_logs` (archived records included), then removes every
+`.pdf` and `.md` file from `data/uploads/`, `extracted_md/`, `data/markdown/` and
 `archive/`. Irreversible — `--yes` is required.
 """
 
@@ -34,6 +34,7 @@ async def main() -> None:
         "candidates": (await db.candidates.delete_many({})).deleted_count,
         "candidate_profiles": (await db.candidate_profiles.delete_many({})).deleted_count,
         "workflow_logs": (await db.workflow_logs.delete_many({})).deleted_count,
+        "audit_logs": (await db.audit_logs.delete_many({})).deleted_count,
     }
 
     # Every file copy that can exist for any document.
@@ -57,6 +58,7 @@ async def main() -> None:
         f"{deleted['candidates']} candidates, "
         f"{deleted['candidate_profiles']} profiles, "
         f"{deleted['workflow_logs']} workflow logs, "
+        f"{deleted['audit_logs']} audit logs, "
         f"removed {removed_files} files"
     )
     await close()

@@ -113,6 +113,7 @@ CVs, which need the LLM path.
 | `DELETE` | `/candidates/{document_id}/erase` | Hard remove: delete all three records plus `workflow_logs` and every PDF/markdown copy (upload, `extracted_md/`, batch markdown, `archive/`); no restore |
 | `GET` | `/workflow/logs` | Requires `view_workflow`: newest workflow events; `document_id=` filters, `limit=` caps the page (default 50, max 500) |
 | `GET` | `/workflow/stats` | Live counts by document status, active candidates, event/failure totals and average `convert`/`extract` duration |
+| `GET` | `/audit/logs` | Requires `manage_users`: newest signed-in user actions, reads included (method, path, status, IP); `username=` filters, `limit=` defaults 100 (max 500). Session probes, the upload status poll and this endpoint itself are not recorded |
 
 Frontend pages: `/dashboard` is the landing page after sign-in — KPI cards (active candidates,
 documents, success rate, failures) and a per-status pipeline breakdown from `GET /workflow/stats`.
@@ -141,6 +142,8 @@ candidate rows; `/settings` is a localStorage dark-mode toggle. `/users` require
 `manage_users` (sidebar entry hidden otherwise): the Users tab lists logins, creates them, changes
 role or password and deletes them; the Roles & permissions tab toggles the nine permissions per role
 and creates/deletes custom roles. Built-in roles and `admin.manage_users` cannot be removed.
+`/audit` requires `manage_users`: it lists every recorded action (when, who, role, method + path,
+status, IP), filterable by username — it is the read side of `audit_logs`.
 
 Upload validation uses `%PDF-` magic bytes, not filename or content-type. Re-uploading the same PDF
 returns the existing document. In PowerShell use `curl.exe`; bare `curl` is `Invoke-WebRequest`.
@@ -212,7 +215,7 @@ deleted and dev is restarted.
 
 ## Data
 
-MongoDB database `rhai`, six collections:
+MongoDB database `rhai`, seven collections:
 
 | Collection | Contents |
 |---|---|
@@ -222,10 +225,11 @@ MongoDB database `rhai`, six collections:
 | `workflow_logs` | Append-only step events with `pipeline`, `at`, `duration_ms`, optional error/path/reason |
 | `users` | Login records: unique `username`, PBKDF2 `password_hash`, `role` (references `roles.name`) |
 | `roles` | Role records: unique `name`, `permissions[]`, `builtin`; the three built-ins are seeded at startup |
+| `audit_logs` | Append-only user actions: `at`, `username`, `role`, `method`, `path`, `status`, `ip`; no query strings or bodies |
 
 Unique indexes cover `documents.sha256`, `candidates.document_id`, `candidate_profiles.document_id`,
 `workflow_logs.{document_id, pipeline, step, at}`, `users.username` and `roles.name`; search indexes
-cover email, skills and company.
+cover email, skills and company. `audit_logs` is indexed on `at` (newest first).
 Full schema: `backend/docs/database.md`. Never log CV text (PII) to the workflow log.
 
 ## Conventions and gotchas
@@ -286,6 +290,16 @@ entries are the current uncommitted worktree (not commits).
 
 ### 2026-12-06
 
+- New audit trail ("mouchard"): `app/main.py` writes one row to `audit_logs` for every request from
+  a signed-in user — reads included, so consultation and searches are visible too (method, path,
+  status, IP) — and `POST /auth/login` logs both success and failed attempts with the attempted
+  username. The session probe, the upload status poll and the audit page's own read are skipped;
+  query strings and bodies are never stored. `GET /audit/logs` (requires `manage_users`, admin by
+  default) and the new `/audit` page list it newest first with a username filter.
+  `scripts.clean_all` also wipes `audit_logs`. Documented in both READMEs, `AGENTS.md`, the backend
+  `AGENTS.md`/`docs/database.md`; six audit tests cover admin-only access, recorded mutations,
+  successful and failed logins, ordinary reads and the three skipped routes. `uv run pytest -q` →
+  145 passed.
 - Candidate profile reading: the extracted summary is stripped of Markdown table artifacts
   (`cleanSummary` in `frontend/lib/candidates.ts`) and split into paragraphs in both the details
   page and the row sheet, and work history renders as a `Timeline`

@@ -197,3 +197,4 @@ class FakeDB:
         self.workflow_logs = FakeCollection()
         self.users = FakeCollection()
         self.roles = FakeCollection()
+        self.audit_logs = FakeCollection()

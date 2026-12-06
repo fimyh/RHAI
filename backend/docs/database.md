@@ -1,6 +1,6 @@
 # Database schema
 
-MongoDB, database name `rhai` (env `MONGO_DB`). Five collections; everything else is embedded.
+MongoDB, database name `rhai` (env `MONGO_DB`). Seven collections; everything else is embedded.
 
 ```mermaid
 erDiagram
@@ -68,6 +68,17 @@ erDiagram
         bool builtin "seeded at startup, cannot be deleted"
         date created_at
         date updated_at
+    }
+
+    AUDIT_LOGS {
+        ObjectId _id PK
+        date at
+        string username "actor; the attempted username on a failed login"
+        string role "actor role; null when the login failed"
+        string method "GET|POST|PUT|PATCH|DELETE; HEAD/OPTIONS are skipped"
+        string path "no query string; can carry document ids"
+        int status "response status code"
+        string ip
     }
 
     CANDIDATES {
@@ -183,6 +194,7 @@ workflow_logs: { document_id: 1, pipeline: 1, step: 1, at: 1 } unique  // event 
                { step: 1, status: 1, at: -1 }                         // metrics scans
 users:        { username: 1 } unique                                  // login lookup
 roles:        { name: 1 } unique                                      // role lookup
+audit_logs:   { at: -1 }                                              // newest-first page
 ```
 
 ## Why it is shaped this way
@@ -197,6 +209,7 @@ roles:        { name: 1 } unique                                      // role lo
 8. **Erasure is a hard remove, including archived records.** `DELETE /candidates/{document_id}/erase` deletes the document, candidate, profile and its `workflow_logs`, after unlinking every copy it can name: `storage_ref`, `md_backup_ref`, `md_storage_ref`, `data/uploads/<sha>.pdf`, `extracted_md/<sha>.md`, and `archive/<sha>.pdf|.md`. It is the GDPR path — archive is reversible, erasure is not — and there is no confirmation step to undo.
 9. **`retention_until` is a deadline, not a job.** Uploads store `created_at + RETENTION_DAYS` (default 730); the documents table shows it. Nothing purges automatically: an expired CV is erased by an explicit call, never by a timer that could delete the wrong record.
 10. **`workflow_logs` is append-only.** `app/workflow_log.py` mirrors `documents.steps` into one event per step, plus `queued`/`converting` and a final `status` event. Each event carries `pipeline`, `at`, `duration_ms` (since the previous event) and optional `error`/`path`/`reason`, so counts, success rates and step latencies can be queried without touching the queue. Unique `{document_id, pipeline, step, at}` makes replay safe. No CV text is logged. `GET /workflow/logs` and `/workflow/stats` read it; erasure is the only delete.
+11. **`audit_logs` is the user-action trail, separate from the pipeline.** `app/audit.py` inserts one row per authenticated request — reads included, so profile consultations and searches are visible — plus per login attempt; `/auth/me`, the upload status poll and the audit page's own read are skipped so noise cannot bury real actions. No query string or body is stored, so filters and CV text never land there. `GET /audit/logs` and the `/audit` page read it behind `manage_users`, and `scripts/clean_all` is the only wipe.
 
 No `jobs` collection: `status` + `claimed_at` on `documents` is the queue. `users` holds only
 credentials and a role name; `roles` holds the permission sets (`view`, `view_pii`, `edit`, `upload`, `erase`, `view_archived`, `view_workflow`,
