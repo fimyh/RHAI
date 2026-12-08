@@ -18,6 +18,7 @@ from app.db import ensure_indexes, get_db
 from app.extraction import build_extractor
 from app.md_backup import save_markdown_backup
 from app.models import DocumentStatus
+from app.ocr import build_ocr
 from app.workflow_log import record, sync
 from scripts.extract_candidates import process_one as extract_one
 
@@ -31,6 +32,7 @@ SWEEP_INTERVAL_SECONDS = 60.0
 MAX_ATTEMPTS = 3
 
 converter = MarkItDownConverter()
+ocr = build_ocr()
 extractor = build_extractor()
 
 
@@ -102,7 +104,7 @@ async def process(db, doc: dict) -> None:
         markdown = await asyncio.to_thread(converter.to_markdown, Path(doc["storage_ref"]))
     except Exception as exc:  # noqa: BLE001 - any converter failure must land in `error`
         # shortcut: no retries; conversion errors are deterministic (corrupt/encrypted PDF).
-        # Add backoff when a network step (OCR, LLM) joins this pipeline.
+        # Add backoff when a network step (LLM) joins this pipeline.
         log.warning("conversion failed for %s: %s", doc["_id"], exc)
         now = _now()
         error = f"conversion failed: {exc}"
@@ -130,6 +132,24 @@ async def process(db, doc: dict) -> None:
 
     steps = dict(doc.get("steps") or {})
     steps["convert"] = {"status": "done", "at": _now()}
+    converter_name = "markitdown"
+    if ocr is not None and looks_scanned(markdown):
+        # Persist "running" first so the upload page can show OCR while it reads (seconds per page).
+        steps["ocr"] = {"status": "running", "at": _now()}
+        await db.documents.update_one(
+            {"_id": doc["_id"]}, {"$set": {"steps": steps, "updated_at": _now()}}
+        )
+        try:
+            recovered = await asyncio.to_thread(ocr.to_markdown, Path(doc["storage_ref"]))
+        except Exception as exc:  # noqa: BLE001 - OCR is a fallback; a failure still leaves needs_ocr
+            log.warning("OCR failed for %s: %s", doc["_id"], exc)
+            steps["ocr"] = {"status": "failed", "at": _now(), "error": type(exc).__name__}
+        else:
+            steps["ocr"] = {"status": "done", "at": _now(), "chars": len(recovered.strip())}
+            if recovered.strip():
+                markdown = recovered
+                converter_name = "rapidocr"
+
     backup_ref = None
     try:
         backup_ref = await asyncio.to_thread(save_markdown_backup, doc, markdown)
@@ -147,7 +167,7 @@ async def process(db, doc: dict) -> None:
             "$set": {
                 "status": new_status.value,
                 "markdown": markdown,
-                "converter": "markitdown",
+                "converter": converter_name,
                 "md_backup_ref": str(backup_ref) if backup_ref else None,
                 "steps": steps,
                 "updated_at": now,

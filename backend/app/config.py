@@ -44,6 +44,10 @@ ARCHIVE_DIR = BACKEND_ROOT / os.getenv("ARCHIVE_DIR", "archive")
 # 730 days ≈ 24 months; a plain day count keeps the arithmetic exact (no month-end surprises).
 RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", "730"))
 
+# OCR fallback for scanned PDFs (uv sync --extra ocr). Off by default: `needs_ocr` stays terminal.
+OCR_ENABLED = os.getenv("OCR_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
+OCR_DPI = int(os.getenv("OCR_DPI", "200"))
+
 LLM_ENABLED = os.getenv("LLM_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower()
 LLM_MODEL = os.getenv("LLM_MODEL", "llama3.1")

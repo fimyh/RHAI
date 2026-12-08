@@ -194,6 +194,30 @@ async def test_get_document_exposes_tokens_used(client, db):
     assert (await client.get(f"/documents/{created['id']}")).json()["tokens_used"] == 17
 
 
+async def test_get_document_exposes_converter_and_steps(client, db):
+    from datetime import datetime
+
+    created = (await _upload(client)).json()
+    doc = db.documents.docs[0]
+    await db.documents.update_one(
+        {"_id": doc["_id"]},
+        {
+            "$set": {
+                "converter": "rapidocr",
+                # Naive on purpose: Mongo returns naive UTC and the API must re-stamp it.
+                "steps": {"ocr": {"status": "done", "at": datetime(2026, 12, 8, 23, 25, 8), "chars": 1230}},
+            }
+        },
+    )
+
+    body = (await client.get(f"/documents/{created['id']}")).json()
+
+    assert body["converter"] == "rapidocr"
+    assert body["steps"]["ocr"]["status"] == "done"
+    assert body["steps"]["ocr"]["chars"] == 1230
+    assert body["steps"]["ocr"]["at"].endswith("Z")
+
+
 async def test_download_document_pdf(client):
     created = (await _upload(client)).json()
     response = await client.get(f"/documents/{created['id']}/download")
@@ -236,6 +260,25 @@ async def test_list_candidates_returns_paginated_items(client, db):
     # The list carries the score alone; the verdict text belongs to the profile endpoint.
     assert body["items"][0]["quality_score"] == 7
     assert "quality" not in body["items"][0]
+
+
+async def test_list_candidates_reports_the_text_source(client, db):
+    plain = ObjectId()
+    scanned = ObjectId()
+    missing = ObjectId()
+    for document_id in (plain, scanned, missing):
+        await db.candidates.insert_one(
+            {"document_id": document_id, "full_name": "Jane", "experiences": []}
+        )
+    await db.documents.insert_one({"_id": plain, "converter": "markitdown"})
+    await db.documents.insert_one({"_id": scanned, "converter": "rapidocr"})
+
+    body = (await client.get("/candidates?page_size=5")).json()
+
+    by_id = {item["document_id"]: item["converter"] for item in body["items"]}
+    assert by_id[str(plain)] == "markitdown"
+    assert by_id[str(scanned)] == "rapidocr"
+    assert by_id[str(missing)] is None
 
 
 async def test_list_candidates_filters_query(client, db):

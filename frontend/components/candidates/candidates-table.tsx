@@ -17,13 +17,16 @@ import {
   BookmarkCheckIcon,
   BookmarkIcon,
   EyeIcon,
+  FileScanIcon,
   FileTextIcon,
+  MapPinOffIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
   ScalingIcon,
   Trash2Icon,
+  UserRoundExclamationPointIcon,
   UserStarIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -742,17 +745,53 @@ const columns = columnHelper.columns([
   columnHelper.accessor("location", {
     header: "Location",
     enableHiding: false,
-    cell: (info) => display(info.getValue()),
+    cell: (info) => {
+      const value = info.getValue();
+      return value?.trim() ? (
+        value
+      ) : (
+        <span title="No location">
+          <MapPinOffIcon className="size-4 text-muted-foreground" role="img" aria-label="No location" />
+        </span>
+      );
+    },
   }),
   columnHelper.display({
     id: "role",
     header: "Latest role",
-    cell: ({ row }) => latestRole(row.original),
+    cell: ({ row }) => {
+      const role = latestRole(row.original);
+      return role === "—" ? (
+        <span title="No latest role">
+          <UserRoundExclamationPointIcon
+            className="size-4 text-muted-foreground"
+            role="img"
+            aria-label="No latest role"
+          />
+        </span>
+      ) : (
+        role
+      );
+    },
   }),
   columnHelper.accessor("extraction_model", {
     header: "Extraction",
     enableHiding: false,
-    cell: (info) => display(info.getValue()),
+    cell: ({ row }) => {
+      const ocr = row.original.converter === "rapidocr";
+      const label = ocr
+        ? "Text recovered by local OCR from a scan"
+        : "Text read from the PDF text layer";
+      return (
+        <span title={label}>
+          {ocr ? (
+            <FileScanIcon className="size-4 text-muted-foreground" role="img" aria-label={label} />
+          ) : (
+            <FileTextIcon className="size-4 text-muted-foreground" role="img" aria-label={label} />
+          )}
+        </span>
+      );
+    },
   }),
   columnHelper.display({
     id: "profile",
@@ -929,7 +968,13 @@ export function CandidatesTable({
                       <TableCell
                         key={cell.id}
                         className="overflow-hidden text-ellipsis"
-                        title={cell.column.id === "role" ? latestRole(row.original) : undefined}
+                        title={
+                          cell.column.id === "role"
+                            ? latestRole(row.original) === "—"
+                              ? "No latest role"
+                              : latestRole(row.original)
+                            : undefined
+                        }
                       >
                         {flexRender(cell.column.columnDef.cell, cell.getContext())}
                       </TableCell>

@@ -23,6 +23,14 @@ def _now() -> datetime:
 
 
 def _to_response(doc: dict, mask: bool = False) -> DocumentResponse:
+    # Mongo returns naive datetimes; steps carry UTC, so re-stamp them for the client.
+    steps = {}
+    for name, info in (doc.get("steps") or {}).items():
+        if isinstance(info, dict):
+            at = info.get("at")
+            if isinstance(at, datetime) and at.tzinfo is None:
+                info = {**info, "at": at.replace(tzinfo=UTC)}
+        steps[name] = info
     return DocumentResponse(
         id=str(doc["_id"]),
         status=doc["status"],
@@ -31,6 +39,8 @@ def _to_response(doc: dict, mask: bool = False) -> DocumentResponse:
         error=doc.get("error"),
         tokens_used=doc.get("tokens_used", 0),
         retention_until=doc.get("retention_until"),
+        converter=doc.get("converter"),
+        steps=steps,
     )
 
 

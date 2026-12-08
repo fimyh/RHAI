@@ -43,7 +43,9 @@ def _oid(document_id: str) -> ObjectId:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "candidate not found")
 
 
-def _to_list_item(doc: dict, mask: bool = False) -> CandidateListItem:
+def _to_list_item(
+    doc: dict, mask: bool = False, converter: str | None = None
+) -> CandidateListItem:
     return CandidateListItem(
         id=str(doc["_id"]),
         document_id=str(doc["document_id"]),
@@ -53,6 +55,7 @@ def _to_list_item(doc: dict, mask: bool = False) -> CandidateListItem:
         skills=doc.get("skills", []),
         experiences=[Experience.model_validate(e) for e in doc.get("experiences", [])],
         extraction_model=doc.get("extraction_model"),
+        converter=converter,
         favorite=doc.get("favorite", False),
         duplicate_of=doc.get("duplicate_of"),
         quality_score=(doc.get("quality") or {}).get("score"),
@@ -283,7 +286,8 @@ async def list_candidates(
         archived=archived,
         include_email=not masked,
     )
-    col = get_db().candidates
+    db = get_db()
+    col = db.candidates
     total = await col.count_documents(query)
     docs = await (
         col.find(query)
@@ -292,8 +296,20 @@ async def list_candidates(
         .limit(page_size)
         .to_list(length=page_size)
     )
+    # The text source lives on `documents`; one extra query for the whole page keeps the list cheap.
+    converters = {
+        doc["_id"]: doc.get("converter")
+        for doc in await db.documents.find(
+            {"_id": {"$in": [doc["document_id"] for doc in docs]}}, {"converter": 1}
+        ).to_list(length=None)
+    }
     return CandidateListResponse(
-        items=[_to_list_item(doc, mask=masked) for doc in docs],
+        items=[
+            _to_list_item(
+                doc, mask=masked, converter=converters.get(doc["document_id"])
+            )
+            for doc in docs
+        ],
         total=total,
         page=page,
         page_size=page_size,

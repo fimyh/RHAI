@@ -7,7 +7,8 @@ finishes the job by extracting and storing the candidate.
 **Current phase:** upload, dedupe, queue, `markitdown` conversion, `.md` backup and LLM-assisted
 extraction to `candidates` plus the richer `candidate_profiles` collection all work end to end in the
 worker. Ollama is the default provider, OpenRouter is switchable by env, and a failed LLM call falls
-back to the offline parser. `needs_ocr` documents are left alone (no OCR). The API also serves
+back to the offline parser. Scanned PDFs get a local OCR fallback (`OCR_ENABLED=true`, `--extra ocr`);
+otherwise `needs_ocr` documents are left alone. The API also serves
 document listing/download, paginated candidate search (including archived records), reduced-profile
 read/edit, favorites, RH feedback and soft-archive; JWT-cookie auth with `admin`/`recruiter`/`guest`
 roles and CI exist (guest is read-only and PII-masked).
@@ -197,7 +198,7 @@ POST /documents (202, status=queued, raw PDF saved)
    converting
         ↓ markitdown in a worker thread → markdown stored on the document
         ↓ atomic backup → extracted_md/<sha256>.md (md_backup_ref + step)
-   converted ── or ── needs_ocr  (<200 chars extracted; no OCR available)
+   converted ── or ── needs_ocr  (<200 chars extracted and OCR off/failed)
         ↓ same worker pass: LLM JSON → CVProfile (local parser if LLM fails) → candidate
    extracting → done (candidate written)   |   failures → failed (error stored)
 ```
@@ -206,8 +207,12 @@ POST /documents (202, status=queued, raw PDF saved)
   crashed worker no longer needs a manual restart to free stuck documents.
 - Conversion errors are terminal: status `failed` with an error string, no retries yet (`shortcut:`
   in `app/worker.py`).
-- `needs_ocr` documents are left alone (no OCR); `markitdown` does not OCR. `looks_scanned()` uses a
-  200-character threshold and must be calibrated on the client's real CVs.
+- `needs_ocr` documents are left alone unless `OCR_ENABLED=true` (optional extra): `app/ocr.py`
+  renders the pages with `pypdfium2` and reads them with RapidOCR locally, and the recovered text
+  replaces the markdown before extraction. `markitdown` itself does not OCR. `looks_scanned()` uses a
+  200-character threshold and must be calibrated on the client's real CVs. Turning OCR on later does
+  not need new uploads: `uv run python -m scripts.process_pdfs` re-reads every stored document whose
+  text is short and leaves the readable ones skipped.
 - Both the raw PDF (`storage_ref`) and the `markdown` are kept, so re-extraction never re-converts.
 - Extraction runs in the same worker pass that produced `converted`. A document only sits in
   `converted` briefly; if the worker crashes in that window, `scripts.extract_candidates.py` backfills
@@ -327,8 +332,9 @@ Open work, roughly in pipeline order:
 - [x] **`/candidates` endpoint:** paginated list with AND-ed filters (`_filter_query`), server-side
       favorites, RH feedback, reduced profile GET/PUT, soft-archive and hard erase, plus
       `POST /candidates/chat` for the conversational filter assistant.
-- [ ] **OCR:** handle `needs_ocr` documents (scanned PDFs with no text layer); calibrate
-      `looks_scanned()` (200 chars) on real CVs first.
+- [x] **OCR:** `app/ocr.py` (RapidOCR + pypdfium2, `uv sync --extra ocr`) re-reads `needs_ocr`
+      documents when `OCR_ENABLED=true`; text still under 200 chars stays `needs_ocr`. Still to do:
+      calibrate `looks_scanned()` and OCR accuracy on real scanned CVs.
 - [x] **Retry cap:** a stale claim is requeued up to `MAX_ATTEMPTS` (3), then the document becomes
       `failed` with `error="max attempts reached (3)"` instead of looping.
 - [ ] **Backoff:** no retry delay/backoff config yet; add one if a network step needs queue-level
@@ -352,8 +358,8 @@ For the items above:
 - **Async Python / concurrency** — worker loop, `asyncio.to_thread`, periodic stale-claim sweeps.
 - **FastAPI + Pydantic v2** — the candidate API and the `CVProfile` extraction contract.
 - **PyMongo async API** — candidate writes and index design; Motor is out.
-- **PDF / OCR** — `markitdown` + pdfminer today; add an OCR step for `needs_ocr` and calibrate
-  `looks_scanned()` on real CVs.
+- **PDF / OCR** — `markitdown` + pdfminer, with a local RapidOCR fallback (`app/ocr.py`) for
+  `needs_ocr` documents; keep `looks_scanned()` calibrated on real CVs.
 - **LLM integration** — provider SDK (Azure OpenAI / OpenAI / on-prem), structured output into
   `CVProfile`, and prompt-injection hygiene for untrusted CV text.
 - **Testing** — pytest-asyncio, httpx `ASGITransport`, plus Mongo-backed integration tests.

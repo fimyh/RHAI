@@ -98,6 +98,15 @@ class CVProfile(BaseModel):
     quality: QualityAssessment | None = None
 
 
+class DocumentStep(BaseModel):
+    status: str
+    at: datetime | None = None
+    error: str | None = None
+    reason: str | None = None
+    path: str | None = None
+    chars: int | None = None
+
+
 class DocumentResponse(BaseModel):
     id: str
     status: DocumentStatus
@@ -105,6 +114,10 @@ class DocumentResponse(BaseModel):
     error: str | None = None
     tokens_used: int = 0
     retention_until: datetime | None = None
+    # Text source ("markitdown" vs "rapidocr") and per-step progress, so the upload
+    # page's workflow queue can report the processing as it actually happens.
+    converter: str | None = None
+    steps: dict[str, DocumentStep] = Field(default_factory=dict)
 
 
 class CandidateResponse(BaseModel):
@@ -136,6 +149,8 @@ class CandidateListItem(BaseModel):
     skills: list[str] = Field(default_factory=list)
     experiences: list[Experience] = Field(default_factory=list)
     extraction_model: str | None = None
+    # documents.converter: "markitdown" for the PDF text layer, "rapidocr" when OCR recovered it.
+    converter: str | None = None
     favorite: bool = False
     # document_id of the oldest active row with the same email/phone identity key.
     duplicate_of: str | None = None

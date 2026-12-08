@@ -48,6 +48,8 @@ def _match_value(actual, expected) -> bool:
             return False
         if "$nin" in expected and actual in expected["$nin"]:
             return False
+        if "$in" in expected and actual not in expected["$in"]:
+            return False
         if "$ne" in expected and actual == expected["$ne"]:
             return False
         return True
@@ -117,7 +119,7 @@ class FakeCollection:
                 return dict(doc)
         return None
 
-    def find(self, query: dict | None = None) -> FakeCursor:
+    def find(self, query: dict | None = None, projection: dict | None = None) -> FakeCursor:
         query = query or {}
         return FakeCursor([dict(doc) for doc in self.docs if _matches(doc, query)])
 

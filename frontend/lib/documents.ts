@@ -9,6 +9,15 @@ export type DocumentStatus =
   | "done"
   | "failed";
 
+export type DocumentStep = {
+  status: string;
+  at?: string | null;
+  error?: string | null;
+  reason?: string | null;
+  path?: string | null;
+  chars?: number | null;
+};
+
 export type DocumentResponse = {
   id: string;
   status: DocumentStatus;
@@ -16,6 +25,8 @@ export type DocumentResponse = {
   error: string | null;
   tokens_used: number;
   retention_until: string | null;
+  converter?: string | null;
+  steps?: Record<string, DocumentStep>;
 };
 
 // The worker finishes converted docs in the same pass; only these stop advancing.

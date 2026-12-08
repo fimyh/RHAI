@@ -3,14 +3,16 @@
 CV-ingestion backend: PDF upload → `202` → worker converts with `markitdown` → markdown stored on
 the document and backed up to `extracted_md/` → same worker pass extracts and writes `candidates`
 plus the richer `candidate_profiles` document. LLM extraction is optional (`LLM_ENABLED`); auth is a
-JWT cookie over a `users` collection; no OCR. CI (`.github/workflows/ci.yml`) runs `uv run pytest` and
+JWT cookie over a `users` collection; OCR is an optional local fallback (`OCR_ENABLED`, `--extra ocr`).
+CI (`.github/workflows/ci.yml`) runs `uv run pytest` and
 `npm run build` + `npm test` on push and pull request.
 
 ## Commands
 
 ```powershell
 uv sync                               # after pulling; uv only, never pip/requirements.txt
-..\start.bat                          # repo root: mongod (if needed) + worker + API + frontend
+uv sync --extra ocr                   # adds the local OCR fallback (rapidocr, pypdfium2, onnxruntime)
+..\start.bat                          # human launcher only; its cmd /k windows fail from the agent harness
 uv run uvicorn app.main:app --reload  # API on :8000
 uv run python -m app.worker           # separate process; nothing converts without it
 uv run pytest                         # full suite, no Mongo needed
@@ -30,7 +32,8 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 - Env comes from the shell or `backend/.env` (loaded by `app/config.py` with `setdefault`, so shell
   wins); copy `.env.example` to `.env`. `.env` is gitignored. Defaults: `mongodb://localhost:27017`,
   db `rhai`, `data/uploads`, 10 MiB, `LLM_ENABLED=false`, `LLM_PROVIDER=ollama`,
-  `LLM_MODEL=llama3.1`, `MD_BACKUP_DIR=extracted_md`, `ARCHIVE_DIR=archive`.
+  `LLM_MODEL=llama3.1`, `MD_BACKUP_DIR=extracted_md`, `ARCHIVE_DIR=archive`, `OCR_ENABLED=false`,
+  `OCR_DPI=200`.
 
 ## Invariants
 
@@ -76,7 +79,11 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   and skips non-PDFs.
 - `scripts/process_pdfs.py` handles PDFs one at a time: it reuses stored markdown, writes
   `data/markdown/<sha256>.md` atomically, and records `discovered`/`convert`/`md_saved`/`db_stored`
-  status in `documents.steps`. One DB write per file; a failure is recorded and the loop continues.
+  (plus `ocr` when the fallback runs) status in `documents.steps`. One DB write per file; a failure
+  is recorded and the loop continues. A stored doc is only skipped when its text is long enough, so
+  running it after enabling OCR re-reads the existing `needs_ocr` corpus in place (no re-conversion).
+  Re-storing reused text keeps a `done` document `done`; only OCR-replaced text goes back to
+  `converted`, so the extractor re-runs on the new text.
 - Every workflow step is also appended to `workflow_logs` via `app/workflow_log.py` (API `queued`,
   worker claim/convert/extract, batch and backfill). Events carry `pipeline`, `at`, `duration_ms`
   and optional error/path/reason; unique `{document_id, pipeline, step, at}` makes replay safe.
@@ -101,8 +108,17 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 - `looks_scanned()` (<200 chars) is a heuristic; `markitdown` does not OCR. Calibrated on the current
   corpus: converted documents yield either 0-151 chars (a scan, or a page with a few words) or
   2989+ (a real CV), so 200 sits in an empty gap — do not "fix" a false positive by raising it
-  without re-measuring. No OCR is implemented; `needs_ocr` documents are left alone and the UI says
-  "not enough text", never "OCR required".
+  without re-measuring. The fallback is `app/ocr.py`: `build_ocr()` returns a `RapidOcrEngine` only
+  when `OCR_ENABLED=true` (and logs instead of crashing when the `ocr` extra is missing), and both
+  the worker and the batch script call it only on `looks_scanned()` text. It renders pages with
+  pypdfium2 at `OCR_DPI` and reads them with RapidOCR (ONNX, no network); the recovered text replaces
+  `documents.markdown` with `converter="rapidocr"` and an `ocr` step, then the *same* extractor runs.
+  The worker first persists `steps.ocr.status="running"` so pollers (the upload page's workflow
+  queue, fed by `DocumentResponse.converter`/`steps`) can show OCR while it reads — seconds per page.
+  Never let OCR write candidate fields or add a second LLM call; text still short, or OCR
+  off/failed, ends in `needs_ocr` and the UI says "not enough text", never "OCR required". The worker
+  never re-queues `needs_ocr` rows: after enabling OCR, run `scripts/process_pdfs.py` to re-read the
+  existing corpus.
 - After a successful conversion the worker calls `extract_candidates.process_one` in the same pass,
   so `converted` → `extracting` → `done` needs no separate process. `scripts/extract_candidates.py`
   is only a backfill for docs left in `converted` (e.g. a crash between the two writes).
@@ -174,7 +190,9 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
 - `tests/test_converter.py` guards the markitdown → pdfminer/pdfium chain; assert on content, not
   exact whitespace.
 - The worker finishes each converted doc (candidate stored, status `done`); `needs_ocr` docs are
-  skipped. `/candidates` lists legacy items (`?q=&favorite=&archived=&page=&page_size=`;
+  skipped unless OCR is enabled. `/candidates` lists legacy items (`?q=&favorite=&archived=&page=&page_size=`;
+  each item also carries `converter` read from `documents` in one extra query per page, so the UI can
+  flag OCR-extracted candidates —
   `archived=true` lists soft-removed records only and needs `view_archived`); `/candidates/{document_id}/profile`
   serves a reduced `candidate_profiles` view (no phone or date of birth). `PUT` on that path edits
   the same reduced shape and updates both collections in place (protected fields keep their stored
@@ -188,5 +206,7 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   and unlink `storage_ref`, `md_backup_ref`, `md_storage_ref`, `data/uploads/<sha>.pdf`,
   `extracted_md/<sha>.md` and `archive/<sha>.pdf|.md`. Do not add a timer that purges
   `retention_until` (`created_at + RETENTION_DAYS`, default 730) — deletion stays explicit.
-  `/workflow/logs` + `/workflow/stats` (`app/routers/workflow.py`) read the log; `/workflow/logs` needs `view_workflow` while `/workflow/stats` stays open for the dashboard; `_id` is never
+  `/workflow/logs` + `/workflow/stats` + `/workflow/uploads` (`app/routers/workflow.py`) read the
+  log/documents; `/workflow/logs` needs `view_workflow` while `/workflow/stats` and
+  `/workflow/uploads` stay open for the dashboard; `_id` is never
   serialized. Schema and indexes: `docs/database.md`.

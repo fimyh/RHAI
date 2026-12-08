@@ -4,12 +4,12 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircleIcon,
-  BrainCircuitIcon,
-  BrainIcon,
   CircleCheckIcon,
-  ClockIcon,
-  FileSearchIcon,
+  CircleDotIcon,
+  CircleIcon,
   FileTextIcon,
+  ListChecksIcon,
+  ListTodoIcon,
   TriangleAlertIcon,
   UploadIcon,
   XIcon,
@@ -67,7 +67,7 @@ const STATUS_HINTS: Record<DocumentStatus, string> = {
   extracting: "Validating CVProfile and storing the candidate.",
   done: "Candidate stored.",
   needs_ocr:
-    "Too little text in this PDF to extract a candidate — it is either a scan or an almost empty page. OCR is not configured, so re-upload a text-based PDF.",
+    "Too little text in this PDF to extract a candidate — it is either a scan or an almost empty page. Re-upload a readable PDF.",
   failed: "Pipeline stopped on an error.",
 };
 
@@ -89,31 +89,26 @@ const WORKFLOW_STAGES = [
     status: "queued",
     label: "Queued the document",
     detail: "waiting for worker",
-    Icon: ClockIcon,
   },
   {
     status: "converting",
     label: "Converting PDF to markdown",
     detail: "markitdown text layer",
-    Icon: FileSearchIcon,
   },
   {
     status: "converted",
     label: "Converted and backed up",
     detail: "markdown + .md backup",
-    Icon: FileTextIcon,
   },
   {
     status: "extracting",
     label: "Extracting CVProfile",
     detail: "validating candidate",
-    Icon: BrainIcon,
   },
   {
     status: "done",
     label: "Stored the candidate",
     detail: "pipeline complete",
-    Icon: CircleCheckIcon,
   },
 ] as const;
 
@@ -145,7 +140,6 @@ export default function Home() {
   const [events, setEvents] = useState<TraceEvent[]>([]);
   const announcedRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const activeIndex = doc ? WORKFLOW_STAGES.findIndex((stage) => stage.status === doc.status) : -1;
   const terminalEvent = events.find((entry) => entry.status === doc?.status);
   const workflowBusy = doc !== null && !isTerminal(doc.status);
   const busy = uploading || workflowBusy;
@@ -204,9 +198,10 @@ export default function Home() {
       type: step.type,
     });
 
-    if (status === "done") {
+    if (isTerminal(status)) {
       const timer = setTimeout(() => {
-        toast.close();
+        // A failed/needs_ocr toast keeps the reason on screen; only the busy card is cleared.
+        if (status === "done") toast.close();
         resetRun();
       }, 2000);
       return () => clearTimeout(timer);
@@ -256,25 +251,38 @@ export default function Home() {
     setFiles((current) => current.filter((_, position) => position !== index));
   }
 
-  function stageStatus(index: number): "running" | "error" | "pending" | "done" {
+  function stageStatus(key: string): "running" | "error" | "pending" | "done" {
     if (!doc) return "pending";
+    // Real backend steps win over the coarse status: while OCR reads a scan the
+    // status still says "converting", but `convert` is done and `ocr` is running.
+    const step =
+      doc.steps?.[key === "converted" ? "md_backup_saved" : key === "extracting" ? "extract" : key];
+    if (key === "ocr") {
+      if (step?.status === "done") return "done";
+      if (step?.status === "failed") return "error";
+      if (step?.status === "running") return "running";
+      return doc.converter === "rapidocr" ? "done" : "pending";
+    }
     if (doc.status === "done") return "done";
     if (doc.status === "needs_ocr") {
-      if (index < 2) return "done";
-      return index === 2 ? "error" : "pending";
+      if (key === "queued" || key === "converting") return "done";
+      return key === "converted" ? "error" : "pending";
     }
     if (doc.status === "failed") {
-      if (index === 0) return "done";
-      return index === 1 ? "error" : "pending";
+      if (key === "queued") return "done";
+      return key === "converting" ? "error" : "pending";
     }
-    if (index < activeIndex) return "done";
-    if (index === activeIndex) return "running";
+    if (step?.status === "done" || step?.status === "skipped") return "done";
+    const active = WORKFLOW_STAGES.findIndex((stage) => stage.status === doc.status);
+    const mine = WORKFLOW_STAGES.findIndex((stage) => stage.status === key);
+    if (mine < active) return "done";
+    if (mine === active) return "running";
     return "pending";
   }
 
   function resetRun() {
-    // Every step passed OK — clear the chain, the document card and the picked file
-    // so the card is idle and ready for the next CV.
+    // Clear the chain, the document card and the picked file so the card is idle
+    // and ready for the next CV, whatever the run ended on.
     setDoc(null);
     setBatch([]);
     setEvents([]);
@@ -334,6 +342,78 @@ export default function Home() {
     } finally {
       setUploading(false);
     }
+  }
+
+  // Queue (shadcn AI Elements): stages split into what is left and what is done.
+  // The OCR item only appears when OCR actually ran (step present or converter).
+  const showOcr = Boolean(doc?.steps?.ocr || doc?.converter === "rapidocr");
+  const ocrChars = doc?.steps?.ocr?.chars;
+  const stageDefs = [
+    WORKFLOW_STAGES[0],
+    WORKFLOW_STAGES[1],
+    ...(showOcr
+      ? [
+          {
+            status: "ocr",
+            label: "Recovering text with OCR",
+            detail: ocrChars ? `${ocrChars} chars recovered` : "local RapidOCR",
+          },
+        ]
+      : []),
+    WORKFLOW_STAGES[2],
+    WORKFLOW_STAGES[3],
+    WORKFLOW_STAGES[4],
+  ];
+  const queueStages = stageDefs.map((stage, index) => {
+    const stepAt = doc?.steps?.[
+      stage.status === "converted"
+        ? "md_backup_saved"
+        : stage.status === "extracting"
+          ? "extract"
+          : stage.status
+    ]?.at;
+    const parsed = stepAt ? Date.parse(stepAt) : NaN;
+    const event = events.find((entry) => entry.status === stage.status);
+    return {
+      key: stage.status,
+      label: stage.label,
+      detail: stage.detail,
+      state: stageStatus(stage.status),
+      at: Number.isNaN(parsed) ? event?.at : parsed,
+      index,
+      total: stageDefs.length,
+    };
+  });
+  const toDoStages = queueStages.filter((stage) => stage.state !== "done");
+  const completedStages = queueStages.filter((stage) => stage.state === "done");
+
+  function queueItem(stage: (typeof queueStages)[number]) {
+    const ItemIcon =
+      stage.state === "done"
+        ? CircleCheckIcon
+        : stage.state === "running"
+          ? CircleDotIcon
+          : stage.state === "error"
+            ? TriangleAlertIcon
+            : CircleIcon;
+    return (
+      <TraceLine key={stage.key} status={stage.state}>
+        <TraceIcon>
+          <ItemIcon />
+        </TraceIcon>
+        <TraceTitle>{stage.label}</TraceTitle>
+        <TraceDescription
+          className={
+            stage.state === "done" ? "text-green-600/70 dark:text-green-400/70" : undefined
+          }
+        >
+          {stage.index + 1}/{stage.total} ·{" "}
+          {(stage.at !== undefined || stage.state === "done") &&
+            `${stage.at !== undefined ? timeFormatter.format(stage.at) : "done"} · `}
+          {stage.detail}
+        </TraceDescription>
+      </TraceLine>
+    );
   }
 
   return (
@@ -486,38 +566,46 @@ export default function Home() {
         </CardHeader>
         <CardContent>
           <Trace aria-live="polite">
-            {WORKFLOW_STAGES.map((stage, index) => {
-              const Icon = stage.Icon;
-              const status = stageStatus(index);
-              const event = events.find((entry) => entry.status === stage.status);
-              return (
-                <TraceLine key={stage.status} status={status}>
-                  <TraceIcon>
-                    <Icon />
-                  </TraceIcon>
-                  <TraceTitle>{stage.label}</TraceTitle>
-                  <TraceDescription
-                    className={
-                      status === "done" ? "text-green-600/70 dark:text-green-400/70" : undefined
-                    }
-                  >
-                    {index + 1}/{WORKFLOW_STAGES.length} ·{" "}
-                    {event ? timeFormatter.format(event.at) : status === "done" ? "done" : "pending"} ·{" "}
-                    {stage.detail}
-                  </TraceDescription>
-                  {status === "done" && <CircleCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />}
-                </TraceLine>
-              );
-            })}
-            {doc?.status === "done" && (
-              <TraceLine status="done">
-                <TraceIcon>
-                  <BrainCircuitIcon />
-                </TraceIcon>
-                <TraceTitle>AI tokens used</TraceTitle>
-                <TraceDescription>{doc.tokens_used} tokens</TraceDescription>
-                <CircleCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              </TraceLine>
+            {toDoStages.length > 0 && (
+              <TraceCollapsible defaultOpen>
+                <TraceCollapsibleTrigger>
+                  <TraceLine>
+                    <TraceIcon>
+                      <ListTodoIcon />
+                    </TraceIcon>
+                    <TraceTitle>{toDoStages.length} to do</TraceTitle>
+                  </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                  <Trace>{toDoStages.map(queueItem)}</Trace>
+                </TraceCollapsibleContent>
+              </TraceCollapsible>
+            )}
+            {completedStages.length > 0 && (
+              <TraceCollapsible defaultOpen>
+                <TraceCollapsibleTrigger>
+                  <TraceLine>
+                    <TraceIcon>
+                      <ListChecksIcon />
+                    </TraceIcon>
+                    <TraceTitle>{completedStages.length} completed</TraceTitle>
+                  </TraceLine>
+                </TraceCollapsibleTrigger>
+                <TraceCollapsibleContent>
+                  <Trace>
+                    {completedStages.map(queueItem)}
+                    {doc?.status === "done" && (
+                      <TraceLine status="done">
+                        <TraceIcon>
+                          <CircleCheckIcon />
+                        </TraceIcon>
+                        <TraceTitle>AI tokens used</TraceTitle>
+                        <TraceDescription>{doc.tokens_used} tokens</TraceDescription>
+                      </TraceLine>
+                    )}
+                  </Trace>
+                </TraceCollapsibleContent>
+              </TraceCollapsible>
             )}
             {doc && (doc.status === "needs_ocr" || doc.status === "failed") && (
               <TraceCollapsible defaultOpen>

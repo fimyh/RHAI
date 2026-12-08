@@ -40,6 +40,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(process_pdfs, "ensure_indexes", noop)
     monkeypatch.setattr(process_pdfs, "close", noop)
     monkeypatch.setattr(process_pdfs, "MarkItDownConverter", lambda: converter)
+    monkeypatch.setattr(process_pdfs, "build_ocr", lambda: None)
     return db, converter, uploads
 
 
@@ -120,6 +121,28 @@ async def test_process_all_regenerates_missing_md_without_reconverting(env):
     assert doc["steps"]["md_saved"]["status"] == "done"
 
 
+async def test_process_all_keeps_a_done_document_done(env):
+    db, converter, uploads = env
+    pdf = _write_pdf(uploads)
+    sha = hashlib.sha256(PDF).hexdigest()
+    await db.documents.insert_one(
+        {
+            "sha256": sha,
+            "storage_ref": str(pdf),
+            "markdown": "y" * 300,
+            "status": DocumentStatus.done.value,
+            "steps": {},
+        }
+    )
+    converter.error = AssertionError("must not re-convert")
+
+    await process_pdfs.main()
+
+    assert converter.calls == []
+    assert db.documents.docs[0]["status"] == DocumentStatus.done
+    assert (uploads.parent / "markdown" / f"{sha}.md").exists()
+
+
 async def test_process_all_records_failure_and_continues(env, capsys):
     db, converter, uploads = env
     first = _write_pdf(uploads, "bad.pdf")
@@ -151,6 +174,49 @@ async def test_process_all_marks_short_text_as_needs_ocr(env):
     await process_pdfs.main()
 
     assert db.documents.docs[0]["status"] == DocumentStatus.needs_ocr
+
+
+async def test_process_all_recovers_short_text_with_ocr(env, monkeypatch):
+    db, converter, uploads = env
+    _write_pdf(uploads)
+    converter.markdown = "Page 1"
+    monkeypatch.setattr(process_pdfs, "build_ocr", lambda: FakeConverter(markdown="y" * 300))
+
+    await process_pdfs.main()
+
+    doc = db.documents.docs[0]
+    assert doc["markdown"] == "y" * 300
+    assert doc["converter"] == "rapidocr"
+    assert doc["steps"]["ocr"]["status"] == "done"
+    assert doc["status"] == DocumentStatus.converted
+
+
+async def test_process_all_re_ocrs_a_stored_short_document(env, monkeypatch):
+    db, converter, uploads = env
+    pdf = _write_pdf(uploads)
+    sha = hashlib.sha256(PDF).hexdigest()
+    md_path = uploads.parent / "markdown" / f"{sha}.md"
+    md_path.parent.mkdir(parents=True, exist_ok=True)
+    md_path.write_text("Page 1", encoding="utf-8")
+    await db.documents.insert_one(
+        {
+            "sha256": sha,
+            "storage_ref": str(pdf),
+            "markdown": "Page 1",
+            "converter": "markitdown",
+            "steps": {"db_stored": {"status": "done"}},
+        }
+    )
+    converter.error = AssertionError("must not re-convert")
+    monkeypatch.setattr(process_pdfs, "build_ocr", lambda: FakeConverter(markdown="z" * 300))
+
+    await process_pdfs.main()
+
+    assert converter.calls == []
+    doc = db.documents.docs[0]
+    assert doc["markdown"] == "z" * 300
+    assert doc["status"] == DocumentStatus.converted
+    assert md_path.read_text(encoding="utf-8") == "z" * 300
 
 
 async def test_scheduled_mode_reruns_on_interval(env, capsys, monkeypatch):

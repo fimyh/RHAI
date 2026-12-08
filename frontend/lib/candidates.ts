@@ -18,6 +18,8 @@ export type CandidateListItem = {
   skills: string[];
   experiences: CandidateExperience[];
   extraction_model: string | null;
+  // documents.converter: "markitdown" for the PDF text layer, "rapidocr" when OCR read the pages.
+  converter?: string | null;
   favorite?: boolean;
   // Set when another active candidate shares the same email (or phone) key.
   duplicate_of?: string | null;

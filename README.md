@@ -65,7 +65,7 @@ POST /documents  → 202 + status=queued, raw PDF saved (SHA-256 dedupe; a known
     ↓ worker claim (attempts += 1, claimed_at)
 converting       → markitdown in a worker thread → markdown on the document
     ↓ atomic backup → extracted_md/<sha256>.md
-converted ─ or ─ needs_ocr (under 200 chars of text; no OCR implemented)
+converted ─ or ─ needs_ocr (under 200 chars of text and OCR off/failed)
     ↓ same worker pass: JSON → CVProfile → candidate + candidate_profile
 extracting → done        | failure → failed (error stored)
 ```
@@ -73,6 +73,12 @@ extracting → done        | failure → failed (error stored)
 Only `needs_ocr`, `done` and `failed` are terminal; `converted` is a brief hand-off state. The worker
 requeues `converting` documents older than 10 minutes at startup and every 60 seconds. Both the raw
 PDF and the markdown are kept, so re-extraction never re-converts.
+
+With `OCR_ENABLED=true` (needs `uv sync --extra ocr`) a too-short text layer is re-read locally:
+`app/ocr.py` renders the pages with pypdfium2 and runs RapidOCR (ONNX, no network), the recovered text
+replaces the markdown, and the same extractor consumes it. Text still under 200 characters stays
+`needs_ocr`. `GET /documents/{id}` exposes `converter` and the per-step `steps` — including a live
+`ocr: running` while a scan is being read — which feed the upload page's workflow queue.
 
 Extraction is LLM-first when `LLM_ENABLED=true` and falls back to an offline parser on any LLM
 error. `candidates.extraction_model` records which one ran. Unknown fields stay `None` — values are
@@ -100,8 +106,8 @@ CVs, which need the LLM path.
 | `DELETE` | `/roles/{name}` | Requires `manage_users`: delete a custom role; `400` for built-ins or roles still assigned |
 | `GET` | `/health` | `{"status":"ok"}` (public) |
 | `POST` | `/documents` | `202` with `{id, status, ...}` when queued, `200` when the same SHA-256 is already stored; `413` above the size cap, `415` if bytes do not start with `%PDF-` |
-| `GET` | `/documents` | Newest 100 active documents (id, filename, status, `tokens_used`, `retention_until`) |
-| `GET` | `/documents/{id}` | Status, metadata and `tokens_used`; `404` for an invalid or unknown id |
+| `GET` | `/documents` | Newest 100 active documents (id, filename, status, `tokens_used`, `retention_until`, `converter`, `steps`) |
+| `GET` | `/documents/{id}` | Status, metadata, `tokens_used`, `converter` and per-step `steps`; `404` for an invalid or unknown id |
 | `GET` | `/documents/{id}/download` | Streams the stored PDF as an attachment; `404` if the file is missing |
 | `GET` | `/candidates` | Paginated candidate list where every criterion ANDs: `q,name,email,phone,skills,company,role,school,degree,language,certification,city,country,summary,source_language,extraction_model,judgment,notes,min_rating,max_rating,min_quality,max_quality,imported_from,imported_to,favorite,archived,page,page_size` (`skills` repeats for must-have-all; `archived=true` lists soft-removed records only and requires `view_archived`) |
 | `POST` | `/candidates/chat` | Requires `ai_search`: `{messages, filters}` → `{reply, filters}`, one LLM prompt keeps the conversational filters (same keys, sanitized); nothing is searched. `503` when `LLM_ENABLED=false`, `502` on a provider error |
@@ -236,7 +242,9 @@ Full schema: `backend/docs/database.md`. Never log CV text (PII) to the workflow
 
 - uv only in `backend/`; Python 3.14. Use `AsyncMongoClient`, never Motor (deprecated).
 - `markitdown` is imported only in `backend/app/converter.py`, behind `DocumentConverter`; call the
-  sync conversion via `asyncio.to_thread`, never from a request handler. It does not OCR.
+  sync conversion via `asyncio.to_thread`, never from a request handler. It does not OCR — that is
+  `backend/app/ocr.py` (RapidOCR behind the same one-method seam), only for `looks_scanned()` docs
+  and only when `OCR_ENABLED=true`.
 - `CVProfile` scalars stay optional; do not invent defaults. Capture every CV section present.
 - Status and API shapes are duplicated: `backend/app/models.py` ↔ `frontend/lib/documents.ts`
   (`TERMINAL`) and `frontend/lib/candidates.ts` (`CandidateListItem`, `CandidateProfile`,
@@ -285,7 +293,63 @@ Full schema: `backend/docs/database.md`. Never log CV text (PII) to the workflow
 
 ## Interventions by date
 
-Dates come from git history; the 2026-12-07 entry is the current uncommitted worktree (not a commit).
+Dates come from git history; newest first.
+
+### 2026-12-09
+
+- Upload page Workflow card rebuilt on the shadcn **Queue** pattern (AI Elements, built on `Trace` — no
+  new component): stages split into collapsible **"N to do"** (`ListTodoIcon`, pending = circle,
+  running = circle-dot with shimmer, error = alert) and **"N completed"** (`ListChecksIcon`, check
+  icon per stage, AI-tokens line inside), empty sections hidden. Per-stage icons/`WORKFLOW_STAGES`
+  `Icon` fields dropped in favour of the status icons; stage times/details and the `needs_ocr`/`failed`
+  reason collapsible unchanged. `npx tsc --noEmit` clean, `npm test` → 9 passed.
+- The Queue now reports the **real backend steps**, not just the coarse status: `DocumentResponse`
+  carries `converter` and `steps` (naive Mongo times re-stamped UTC in `_to_response`), the worker
+  persists `steps.ocr.status="running"` before reading a scan, and an OCR item ("Recovering text with
+  OCR", then "N chars recovered") appears only when OCR actually ran. Step times come from `steps`;
+  client poll times remain the fallback for `queued`. Verified live on `cv ghita.pdf`
+  (`converter=rapidocr`, `ocr.chars=1230`); new cases in `test_api.py`/`test_worker.py`.
+- Candidates table: a missing **Location** shows `MapPinOffIcon` and a missing **Latest role** shows
+  `UserRoundExclamationPointIcon` (both "No …" tooltip/`aria-label`), instead of `—`.
+- GHITA ARHERBI's scanned CV end-to-end (the 100%-picture upload): OCR itself worked first try —
+  `converter=rapidocr`, 1230 chars recovered, name/phone/email/formation/experience all in the
+  markdown — but the candidate came out thin (name + email only). Root cause was **not** OCR: the
+  pinned paid model answered `402` (OpenRouter credits exhausted), `FallbackExtractor` silently used
+  the offline parser, and the offline parser cannot read this two-column CV. Lesson: read
+  `candidates.extraction_model` before blaming OCR — `local-markdown-v4` means the LLM never ran.
+  After switching the local (gitignored) `backend/.env` model to `openrouter/free`, wiping the
+  corpus with `scripts.clean_all` (everything except `users`/`roles`) and re-uploading, the same PDF
+  produced a full candidate (city, 7 skills, 3947 tokens). No code change in this bullet — the gap
+  was budget/runtime config, verified live.
+
+### 2026-12-08
+
+- OCR fallback for scanned PDFs: `backend/app/ocr.py` renders each page with `pypdfium2` and reads it
+  with RapidOCR (ONNX, fully local — `uv sync --extra ocr`), sorts the text boxes into reading order
+  and returns markdown. The worker and `scripts/process_pdfs.py` call it only when
+  `looks_scanned()` fires and `OCR_ENABLED=true`; the recovered text replaces `documents.markdown`
+  (with `converter="rapidocr"` and an `ocr` step), then the existing extractor consumes it unchanged.
+  Still under 200 characters after OCR, or OCR off/failed → `needs_ocr` as before, so the status and
+  API contracts are untouched. `OCR_DPI` (default 200) tunes rendering. Verified on a synthetic
+  scanned page: accents and email/phone read correctly, ~4-7 s per page on CPU.
+  Tests: `tests/test_ocr.py` (box ordering) plus worker/batch OCR cases; `uv run pytest -q` passes.
+- Candidate list now reports the text source: `GET /candidates` items carry `converter` (read from
+  `documents` in one extra query per page) and `CandidatesTable`'s **Extraction** column is icon-only —
+  a document icon for the PDF text layer vs a scan icon for `rapidocr` (tooltip spells it out), so RH
+  can tell the two apart without a model name in the cell.
+- Upload page: the run card now clears itself on **any** terminal ending (`done`, `needs_ocr`,
+  `failed`) instead of only `done`; the failure/`needs_ocr` toast stays open so the reason is still
+  readable. The idle Workflow card lists the stages as a guide and no longer prints "pending" on
+  each one — a stage shows a time (or `done`) only once the run reached it.
+- Status: `uv run pytest -q` → 155 passed, `npm test` → 9 passed, `npx tsc --noEmit` clean; all of the
+  above is still uncommitted. OCR is **on** in `backend/.env` (`OCR_ENABLED=true`, `ocr` extra synced,
+  worker restarted). First batch pass after enabling it (`scripts/process_pdfs.py`): 8 documents,
+  **0 re-OCR** (every stored document already has 2.8k+ characters, none is `needs_ocr` in this
+  database), 8 skipped. Fixed on the way: the batch pass used to demote a `done` document to
+  `converted` whenever it re-stored the reused text (HTTP-created docs have no batch `db_stored` step);
+  it now keeps `done` unless OCR actually replaced the text, and the 8 rows were restored. Still open:
+  uploads remain PDF-only (an image would need Pillow → one-page PDF at upload), and accuracy on dense
+  two-column real scans is unmeasured.
 
 ### 2026-12-07
 

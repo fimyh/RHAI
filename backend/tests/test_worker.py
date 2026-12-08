@@ -13,6 +13,7 @@ from tests.fakes import FakeDB
 @pytest.fixture(autouse=True)
 def _backup_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "MD_BACKUP_DIR", tmp_path / "extracted_md")
+    monkeypatch.setattr(worker, "ocr", None)
 
 
 async def test_requeue_stale_only_touches_old_claims():
@@ -173,6 +174,90 @@ async def test_process_marks_scanned_pdf_as_needs_ocr(monkeypatch):
     assert stored["status"] == DocumentStatus.needs_ocr
     assert stored["markdown"] == "Page 1"
     assert db.candidates.docs == []
+
+
+class FakeOcr:
+    def __init__(self, text: str = "", error: Exception | None = None) -> None:
+        self.text = text
+        self.error = error
+        self.calls: list[Path] = []
+        self.probe = None
+
+    def to_markdown(self, path: Path) -> str:
+        self.calls.append(Path(path))
+        if self.probe is not None:
+            self.probe()
+        if self.error is not None:
+            raise self.error
+        return self.text
+
+
+async def test_process_recovers_scanned_text_with_ocr(monkeypatch):
+    db = FakeDB()
+    doc_id = await _insert_doc(db)
+    ocr = FakeOcr(MARKDOWN)
+    seen_at_call: list[str | None] = []
+    ocr.probe = lambda: seen_at_call.append(
+        db.documents.docs[0].get("steps", {}).get("ocr", {}).get("status")
+    )
+    monkeypatch.setattr(worker.converter, "to_markdown", lambda _: "Page 1")
+    monkeypatch.setattr(worker, "ocr", ocr)
+
+    await worker.process(db, {"_id": doc_id, "storage_ref": "cv.pdf", "sha256": "test-sha"})
+
+    # The upload page polls steps: OCR must read "running" while it works, not only at the end.
+    assert seen_at_call == ["running"]
+
+    stored = await db.documents.find_one({"_id": doc_id})
+    assert ocr.calls == [Path("cv.pdf")]
+    assert stored["markdown"] == MARKDOWN
+    assert stored["converter"] == "rapidocr"
+    assert stored["steps"]["ocr"]["status"] == "done"
+    assert stored["status"] == DocumentStatus.done
+    backup = Path(config.MD_BACKUP_DIR) / "test-sha.md"
+    assert backup.read_text(encoding="utf-8") == MARKDOWN
+    assert db.candidates.docs[0]["email"] == "jane@example.com"
+
+
+async def test_process_does_not_ocr_a_readable_text_layer(monkeypatch):
+    db = FakeDB()
+    doc_id = await _insert_doc(db)
+    ocr = FakeOcr(MARKDOWN)
+    monkeypatch.setattr(worker.converter, "to_markdown", lambda _: MARKDOWN)
+    monkeypatch.setattr(worker, "ocr", ocr)
+
+    await worker.process(db, {"_id": doc_id, "storage_ref": "cv.pdf", "sha256": "test-sha"})
+
+    assert ocr.calls == []
+
+
+async def test_process_stores_short_ocr_text_and_keeps_needs_ocr(monkeypatch):
+    db = FakeDB()
+    doc_id = await _insert_doc(db)
+    monkeypatch.setattr(worker.converter, "to_markdown", lambda _: "Page 1")
+    monkeypatch.setattr(worker, "ocr", FakeOcr("Page 2"))
+
+    await worker.process(db, {"_id": doc_id, "storage_ref": "cv.pdf", "sha256": "test-sha"})
+
+    stored = await db.documents.find_one({"_id": doc_id})
+    assert stored["markdown"] == "Page 2"
+    assert stored["status"] == DocumentStatus.needs_ocr
+    assert db.candidates.docs == []
+
+
+async def test_process_survives_an_ocr_failure(monkeypatch):
+    db = FakeDB()
+    doc_id = await _insert_doc(db)
+    monkeypatch.setattr(worker.converter, "to_markdown", lambda _: "Page 1")
+    monkeypatch.setattr(worker, "ocr", FakeOcr(error=ValueError("missing model")))
+
+    await worker.process(db, {"_id": doc_id, "storage_ref": "cv.pdf", "sha256": "test-sha"})
+
+    stored = await db.documents.find_one({"_id": doc_id})
+    assert stored["markdown"] == "Page 1"
+    assert stored["status"] == DocumentStatus.needs_ocr
+    assert stored["steps"]["ocr"]["status"] == "failed"
+    assert "ValueError" in stored["steps"]["ocr"]["error"]
 
 
 async def test_process_records_extraction_failure(monkeypatch):
