@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useLanguage } from "@/lib/i18n";
 import {
   type WorkflowLog,
   type WorkflowStats,
@@ -38,6 +39,7 @@ function Stat({ label, value, hint }: { label: string; value: React.ReactNode; h
 export function WorkflowView() {
   const router = useRouter();
   const session = useSession();
+  const { t } = useLanguage();
   const canView = (session?.permissions ?? []).includes("view_workflow");
   const [stats, setStats] = React.useState<WorkflowStats | null>(null);
   const [logs, setLogs] = React.useState<WorkflowLog[]>([]);
@@ -77,7 +79,7 @@ export function WorkflowView() {
 
   if (!session || !canView) {
     return (
-      <div className="px-6 pt-4 text-sm text-muted-foreground">Admins only. Redirecting.</div>
+      <div className="px-6 pt-4 text-sm text-muted-foreground">{t("workflowAdminsOnly")}</div>
     );
   }
 
@@ -85,38 +87,38 @@ export function WorkflowView() {
     <div className="flex w-full flex-col gap-6 px-6 pt-4 pb-10">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
-          label="Documents"
+          label={t("workflowStatDocuments")}
           value={stats?.documents.total ?? "—"}
-          hint={byStatus ? `done ${byStatus.done} · needs_ocr ${byStatus.needs_ocr}` : undefined}
+          hint={byStatus ? t("workflowHintDocuments", { done: byStatus.done, needsOcr: byStatus.needs_ocr }) : undefined}
         />
         <Stat
-          label="Candidates"
+          label={t("workflowStatCandidates")}
           value={stats?.candidates ?? "—"}
-          hint="active, archived excluded"
+          hint={t("workflowHintCandidates")}
         />
         <Stat
-          label="Workflow events"
+          label={t("workflowStatEvents")}
           value={stats?.events ?? "—"}
-          hint={stats ? `${stats.failures} failed` : undefined}
+          hint={stats ? t("workflowHintEvents", { failures: stats.failures }) : undefined}
         />
         <Stat
-          label="Avg duration"
+          label={t("workflowStatAvgDuration")}
           value={stats ? duration(stats.avg_duration_ms.extract) : "—"}
-          hint={stats ? `extract · convert ${duration(stats.avg_duration_ms.convert)}` : undefined}
+          hint={stats ? t("workflowHintAvgDuration", { convert: duration(stats.avg_duration_ms.convert) }) : undefined}
         />
       </div>
 
       <Card className="border-transparent bg-transparent shadow-none ring-0">
         <CardHeader>
-          <CardTitle>Workflow log</CardTitle>
+          <CardTitle>{t("workflowLogTitle")}</CardTitle>
           <CardDescription>
-            Every pipeline step, newest first. Filter by the document ID from the Documents page.
+            {t("workflowLogDesc")}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {error ? (
             <Alert variant="destructive">
-              <AlertTitle>Could not load the workflow log</AlertTitle>
+              <AlertTitle>{t("error")}</AlertTitle>
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
@@ -130,25 +132,25 @@ export function WorkflowView() {
           >
             <Input
               className="max-w-sm"
-              placeholder="Filter by document ID"
+              placeholder={t("workflowFilterPlaceholder")}
               value={documentId}
               onChange={(event) => setDocumentId(event.target.value)}
             />
             <Button type="submit" variant="outline" size="sm" disabled={loading}>
-              Filter
+              {t("workflowFilterBtn")}
             </Button>
             <Button
               type="button"
               variant="ghost"
-              size="sm"
+              size="icon"
               disabled={loading}
               onClick={() => {
                 setDocumentId("");
                 void load("");
               }}
+              aria-label={t("workflowRefreshBtn")}
             >
-              <RefreshCwIcon data-icon="inline-start" />
-              Refresh
+              <RefreshCwIcon />
             </Button>
           </form>
 
@@ -156,12 +158,12 @@ export function WorkflowView() {
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[20%]">When</TableHead>
-                  <TableHead className="w-[22%]">Document</TableHead>
-                  <TableHead className="w-[14%]">Pipeline</TableHead>
-                  <TableHead className="w-[14%]">Step</TableHead>
-                  <TableHead className="w-[14%]">Status</TableHead>
-                  <TableHead className="w-[16%]">Duration</TableHead>
+                  <TableHead className="w-[20%]">{t("workflowTableWhen")}</TableHead>
+                  <TableHead className="w-[22%]">{t("workflowTableDocument")}</TableHead>
+                  <TableHead className="w-[14%]">{t("workflowTablePipeline")}</TableHead>
+                  <TableHead className="w-[14%]">{t("workflowTableStep")}</TableHead>
+                  <TableHead className="w-[14%]">{t("workflowTableStatus")}</TableHead>
+                  <TableHead className="w-[16%]">{t("workflowTableDuration")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -178,7 +180,7 @@ export function WorkflowView() {
                 ) : logs.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
-                      No workflow events match.
+                      {t("workflowNoEvents")}
                     </TableCell>
                   </TableRow>
                 ) : (

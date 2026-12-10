@@ -15,11 +15,15 @@ import {
   FieldDescription,
   FieldLabel,
 } from "@/components/ui/field";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useLanguage, type Locale } from "@/lib/i18n";
 
 const THEME_KEY = "rhai:theme";
 
 export default function Page() {
   const [dark, setDark] = useState(false);
+  const { locale, setLocale, t } = useLanguage();
 
   useEffect(() => {
     let isDark = false;
@@ -46,10 +50,10 @@ export default function Page() {
     <div className="flex w-full px-6 pt-4 pb-10">
       <Card className="max-w-md">
         <CardHeader>
-          <CardTitle>Settings</CardTitle>
-          <CardDescription>Application preferences.</CardDescription>
+          <CardTitle>{t("settings")}</CardTitle>
+          <CardDescription>{t("appPreferences")}</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-6">
           <Field orientation="horizontal">
             <Checkbox
               id="dark-mode"
@@ -57,12 +61,24 @@ export default function Page() {
               onCheckedChange={handleThemeChange}
             />
             <FieldContent>
-              <FieldLabel htmlFor="dark-mode">Dark mode</FieldLabel>
-              <FieldDescription>
-                Use a dark theme throughout the app.
-              </FieldDescription>
+              <FieldLabel htmlFor="dark-mode">{t("darkMode")}</FieldLabel>
+              <FieldDescription>{t("darkModeDesc")}</FieldDescription>
             </FieldContent>
           </Field>
+
+          <div className="space-y-2">
+            <Label htmlFor="language">{t("language")}</Label>
+            <Select value={locale} onValueChange={(v: string | null) => v && setLocale(v as Locale)}>
+              <SelectTrigger id="language">
+                <SelectValue placeholder={t("language")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="en">English</SelectItem>
+                <SelectItem value="fr">Français</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-sm text-muted-foreground">{t("languageDesc")}</p>
+          </div>
         </CardContent>
       </Card>
     </div>

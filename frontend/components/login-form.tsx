@@ -13,12 +13,14 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { useLanguage } from "@/lib/i18n";
 
 export function LoginForm({
   className,
   ...props
 }: React.ComponentProps<"div">) {
   const router = useRouter();
+  const { t } = useLanguage();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +39,7 @@ export function LoginForm({
       if (!response.ok) {
         setError(
           response.status === 401
-            ? "Invalid username or password."
+            ? t("error") // fallback, could add specific key
             : "Login failed. Try again.",
         );
         return;
@@ -78,13 +80,13 @@ export function LoginForm({
               </div>
               <span className="sr-only">RHAI</span>
             </a>
-            <h1 className="text-xl font-bold">Welcome to RHAI</h1>
+            <h1 className="text-xl font-bold">{t("welcome") || "Welcome to RHAI"}</h1>
             <FieldDescription>
-              Don't have an account? <a href="/register">Sign up</a>
+              {t("noAccount") || "Don't have an account? "} <a href="/register">{t("signUp") || "Sign up"}</a>
             </FieldDescription>
           </div>
           <Field>
-            <FieldLabel htmlFor="username">Username</FieldLabel>
+            <FieldLabel htmlFor="username">{t("username")}</FieldLabel>
             <Input
               id="username"
               name="username"
@@ -96,7 +98,7 @@ export function LoginForm({
             />
           </Field>
           <Field>
-            <FieldLabel htmlFor="password">Password</FieldLabel>
+            <FieldLabel htmlFor="password">{t("password")}</FieldLabel>
             <Input
               id="password"
               name="password"
@@ -113,17 +115,17 @@ export function LoginForm({
               {pending ? (
                 <>
                   <Spinner data-icon="inline-start" />
-                  Signing in…
+                  {t("signingIn") || "Signing in…"}
                 </>
               ) : (
-                "Sign in"
+                t("signIn") || "Sign in"
               )}
             </Button>
           </Field>
         </FieldGroup>
       </form>
       <FieldDescription className="px-6 text-center">
-        Access is granted by an administrator.
+        {t("accessGranted") || "Access is granted by an administrator."}
       </FieldDescription>
     </div>
   );

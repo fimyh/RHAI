@@ -14,76 +14,77 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useLanguage } from "@/lib/i18n";
 import { draftToFilters, type CandidateFilters } from "@/lib/candidates";
 import { CandidatesTable } from "./candidates-table";
 
 type FieldDef = {
   key: keyof CandidateFilters;
-  label: string;
-  placeholder?: string;
+  labelKey: string;
+  placeholderKey?: string;
   type?: "number" | "date";
 };
 
 // One tab per group; mirrors the query params GET /candidates accepts.
 // The free-text box lives in the table below and ANDs with these.
-const GROUPS: { id: string; title: string; fields: FieldDef[] }[] = [
+const GROUPS: { id: string; titleKey: string; fields: FieldDef[] }[] = [
   {
     id: "identity",
-    title: "Identity",
+    titleKey: "searchTabIdentity",
     fields: [
-      { key: "name", label: "Full name", placeholder: "Ada" },
-      { key: "email", label: "Email contains", placeholder: "@company.com" },
-      { key: "phone", label: "Phone contains", placeholder: "0600" },
+      { key: "name", labelKey: "searchFieldFullName", placeholderKey: "searchPlaceholderName" },
+      { key: "email", labelKey: "searchFieldEmail", placeholderKey: "searchPlaceholderEmail" },
+      { key: "phone", labelKey: "searchFieldPhone", placeholderKey: "searchPlaceholderPhone" },
     ],
   },
   {
     id: "location",
-    title: "Location",
+    titleKey: "searchTabLocation",
     fields: [
-      { key: "city", label: "City", placeholder: "Casablanca" },
-      { key: "country", label: "Country", placeholder: "Morocco" },
+      { key: "city", labelKey: "searchFieldCity", placeholderKey: "searchPlaceholderCity" },
+      { key: "country", labelKey: "searchFieldCountry", placeholderKey: "searchPlaceholderCountry" },
     ],
   },
   {
     id: "experience",
-    title: "Skills & roles",
+    titleKey: "searchTabExperience",
     fields: [
-      { key: "skills", label: "Skills — must have all", placeholder: "python, jira" },
-      { key: "role", label: "Role or title", placeholder: "QA Engineer" },
-      { key: "company", label: "Company", placeholder: "Acme" },
+      { key: "skills", labelKey: "searchFieldSkills", placeholderKey: "searchPlaceholderSkills" },
+      { key: "role", labelKey: "searchFieldRole", placeholderKey: "searchPlaceholderRole" },
+      { key: "company", labelKey: "searchFieldCompany", placeholderKey: "searchPlaceholderCompany" },
     ],
   },
   {
     id: "education",
-    title: "Education",
+    titleKey: "searchTabEducation",
     fields: [
-      { key: "school", label: "School or institution", placeholder: "ENSA" },
-      { key: "degree", label: "Degree or field", placeholder: "Master" },
-      { key: "certification", label: "Certification", placeholder: "ISTQB" },
-      { key: "language", label: "Spoken language", placeholder: "English" },
+      { key: "school", labelKey: "searchFieldSchool", placeholderKey: "searchPlaceholderSchool" },
+      { key: "degree", labelKey: "searchFieldDegree", placeholderKey: "searchPlaceholderDegree" },
+      { key: "certification", labelKey: "searchFieldCertification", placeholderKey: "searchPlaceholderCertification" },
+      { key: "language", labelKey: "searchFieldLanguage", placeholderKey: "searchPlaceholderLanguage" },
     ],
   },
   {
     id: "rh",
-    title: "RH follow-up",
+    titleKey: "searchTabRh",
     fields: [
-      { key: "judgment", label: "RH judgment contains", placeholder: "to keep" },
-      { key: "notes", label: "Felt experience contains", placeholder: "good profile" },
-      { key: "min_rating", label: "Min rating", type: "number", placeholder: "0-10" },
-      { key: "max_rating", label: "Max rating", type: "number", placeholder: "0-10" },
+      { key: "judgment", labelKey: "searchFieldJudgment", placeholderKey: "searchPlaceholderJudgment" },
+      { key: "notes", labelKey: "searchFieldNotes", placeholderKey: "searchPlaceholderNotes" },
+      { key: "min_rating", labelKey: "searchFieldMinRating", placeholderKey: "searchPlaceholderMinRating", type: "number" },
+      { key: "max_rating", labelKey: "searchFieldMaxRating", placeholderKey: "searchPlaceholderMaxRating", type: "number" },
     ],
   },
   {
     id: "ingestion",
-    title: "Ingestion",
+    titleKey: "searchTabIngestion",
     fields: [
-      { key: "summary", label: "Summary contains", placeholder: "automation" },
-      { key: "source_language", label: "CV language", placeholder: "fr or en" },
-      { key: "extraction_model", label: "Extraction model", placeholder: "llama3.1" },
-      { key: "min_quality", label: "Min AI score", type: "number", placeholder: "0-10" },
-      { key: "max_quality", label: "Max AI score", type: "number", placeholder: "0-10" },
-      { key: "imported_from", label: "Imported from", type: "date" },
-      { key: "imported_to", label: "Imported to", type: "date" },
+      { key: "summary", labelKey: "searchFieldSummary", placeholderKey: "searchPlaceholderSummary" },
+      { key: "source_language", labelKey: "searchFieldSourceLang", placeholderKey: "searchPlaceholderSourceLang" },
+      { key: "extraction_model", labelKey: "searchFieldExtractionModel", placeholderKey: "searchPlaceholderExtractionModel" },
+      { key: "min_quality", labelKey: "searchFieldMinQuality", placeholderKey: "searchPlaceholderMinQuality", type: "number" },
+      { key: "max_quality", labelKey: "searchFieldMaxQuality", placeholderKey: "searchPlaceholderMaxQuality", type: "number" },
+      { key: "imported_from", labelKey: "searchFieldImportedFrom", placeholderKey: "searchPlaceholderImportedFrom", type: "date" },
+      { key: "imported_to", labelKey: "searchFieldImportedTo", placeholderKey: "searchPlaceholderImportedTo", type: "date" },
     ],
   },
 ];
@@ -94,6 +95,7 @@ function filledCount(fields: FieldDef[], draft: Record<string, string>) {
 }
 
 export function CandidateSearch() {
+  const { t } = useLanguage();
   const [tab, setTab] = useState(GROUPS[0].id);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [applied, setApplied] = useState<CandidateFilters>({});
@@ -118,20 +120,20 @@ export function CandidateSearch() {
           <CardHeader>
             <CardTitle className="flex flex-wrap items-center gap-2">
               <FilterIcon />
-              Candidate search
+              {t("searchTitle")}
               {matched != null ? (
                 <Badge variant="outline" aria-live="polite">
-                  {matched} matching
+                  {t("searchMatchingBadge", { count: matched })}
                 </Badge>
               ) : null}
               {active ? (
                 <Badge variant="secondary">
-                  {active} filter{active === 1 ? "" : "s"} applied
+                  {t("searchFiltersAppliedBadge", { count: active })}
                 </Badge>
               ) : null}
             </CardTitle>
             <CardDescription>
-              Every field narrows the search. Text matches are partial and case-insensitive.
+              {t("searchDesc")}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -141,7 +143,7 @@ export function CandidateSearch() {
                   const count = filledCount(group.fields, draft);
                   return (
                     <TabsTrigger key={group.id} value={group.id}>
-                      {group.title}
+                      {t(group.titleKey)}
                       {count ? (
                         <Badge variant="secondary" className="px-1 py-0 text-[0.65rem]">
                           {count}
@@ -156,13 +158,13 @@ export function CandidateSearch() {
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     {group.fields.map((field) => (
                       <Field key={field.key}>
-                        <FieldLabel htmlFor={field.key}>{field.label}</FieldLabel>
+                        <FieldLabel htmlFor={field.key}>{t(field.labelKey)}</FieldLabel>
                         <Input
                           id={field.key}
                           type={field.type ?? "text"}
                           min={field.type === "number" ? 0 : undefined}
                           max={field.type === "number" ? 10 : undefined}
-                          placeholder={field.placeholder}
+                          placeholder={field.placeholderKey ? t(field.placeholderKey) : undefined}
                           value={draft[field.key] ?? ""}
                           onChange={(event) =>
                             setDraft((current) => ({ ...current, [field.key]: event.target.value }))
@@ -181,11 +183,11 @@ export function CandidateSearch() {
                 disabled={!active && !Object.keys(draft).length}
               >
                 <RotateCcwIcon />
-                Reset
+                {t("searchResetBtn")}
               </Button>
               <Button type="submit">
                 <SearchIcon />
-                Search
+                {t("searchSearchBtn")}
               </Button>
             </div>
           </CardContent>

@@ -25,7 +25,7 @@ from app.models import (
     RHFeedbackUpdate,
 )
 from app.models import DocumentStatus
-from app.nl_filters import chat_search
+from app.nl_filters import chat_search, summarize_results
 from app.profiles import build_candidate_profile
 from app.workflow_log import record
 
@@ -199,7 +199,7 @@ def _filter_query(
 
 @router.post("/chat", dependencies=[Depends(require_permissions("ai_search"))])
 async def chat(payload: ChatRequest, request: Request) -> dict:
-    """Converse about a search: a short reply plus the full filter set the table should run."""
+    """Converse about a search: generate filters, execute search, summarize results."""
     if not config.LLM_ENABLED:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -211,9 +211,78 @@ async def chat(payload: ChatRequest, request: Request) -> dict:
         )
     except Exception as exc:  # the provider error already carries the status and body
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)[:300])
-    if "view_pii" not in request.state.permissions:
+
+    # Mask PII filters if user lacks permission
+    masked = "view_pii" not in request.state.permissions
+    if masked:
         filters = {key: value for key, value in filters.items() if key not in {"email", "phone"}}
-    return {"reply": reply, "filters": filters}
+
+    # Execute the search - extract each filter explicitly for _filter_query
+    query = _filter_query(
+        q=filters.get("q"),
+        name=filters.get("name"),
+        email=filters.get("email"),
+        phone=filters.get("phone"),
+        skills=filters.get("skills"),
+        company=filters.get("company"),
+        role=filters.get("role"),
+        school=filters.get("school"),
+        degree=filters.get("degree"),
+        language=filters.get("language"),
+        certification=filters.get("certification"),
+        city=filters.get("city"),
+        country=filters.get("country"),
+        summary=filters.get("summary"),
+        source_language=filters.get("source_language"),
+        extraction_model=filters.get("extraction_model"),
+        judgment=filters.get("judgment"),
+        notes=filters.get("notes"),
+        min_rating=filters.get("min_rating"),
+        max_rating=filters.get("max_rating"),
+        min_quality=filters.get("min_quality"),
+        max_quality=filters.get("max_quality"),
+        imported_from=filters.get("imported_from"),
+        imported_to=filters.get("imported_to"),
+        favorite=filters.get("favorite"),
+        archived=filters.get("archived"),
+        include_email=not masked,
+    )
+    db = get_db()
+    col = db.candidates
+    total = await col.count_documents(query)
+    docs = await (
+        col.find(query)
+        .sort("created_at", -1)
+        .limit(20)  # cap for summarization
+        .to_list(length=20)
+    )
+
+    # Get converters for extraction icons
+    converters = {
+        doc["_id"]: doc.get("converter")
+        for doc in await db.documents.find(
+            {"_id": {"$in": [doc["document_id"] for doc in docs]}}, {"converter": 1}
+        ).to_list(length=None)
+    }
+
+    candidates = [
+        _to_list_item(doc, mask=masked, converter=converters.get(doc["document_id"]))
+        for doc in docs
+    ]
+
+    # Summarize results with LLM
+    user_query = payload.messages[-1].content if payload.messages else ""
+    summary = await summarize_results(
+        [c.model_dump() for c in candidates], user_query, filters
+    )
+
+    return {
+        "reply": reply,
+        "filters": filters,
+        "candidates": [c.model_dump() for c in candidates],
+        "summary": summary,
+        "total": total,
+    }
 
 
 @router.get("", response_model=CandidateListResponse)

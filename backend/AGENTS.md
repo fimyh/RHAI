@@ -149,14 +149,13 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   A router model (`openrouter/free`) gives a different extraction on every run — pin a model when
   the data must be reproducible.
 - Natural-language search (`app/nl_filters.py`, `POST /candidates/chat`, guarded by
-  `require_permissions("ai_search")`) reuses
-  `LLMJSONClient.complete_json` — the same HTTP/retry/reasoning plumbing as extraction, no second
-  client. The request carries the thread and the current filters, so the model refines instead of
-  re-parsing one sentence; the reply is `{reply, filters}`. Both halves are untrusted: `clean_filters`
-  keeps only the keys `_filter_query` understands, coerces numbers (0-10) and `YYYY-MM-DD` dates, and
-  the reply is capped. The endpoint never searches and never sees candidate rows; the caller edits
-  the values and then calls `GET /candidates`. When adding a filter key, add it to
-  `TEXT_FIELDS`/`NUMBER_FIELDS`/`DATE_FIELDS` there and to `_filter_query`.
+  `require_permissions("ai_search")`) now implements a **RAG-style flow**: the LLM generates filters
+  from the conversation, the backend executes the search via `_filter_query`, then a second LLM call
+  (`summarize_results`) summarizes the matching candidates. The endpoint returns `{reply, filters,
+  candidates, summary, total}` in one request — the frontend shows the conversation, a summary, and a
+  pre-loaded `CandidatesTable` (no second API call). `chat_search` and `summarize_results` share the
+  `LLMJSONClient` plumbing. When adding a filter key, add it to `TEXT_FIELDS`/`NUMBER_FIELDS`/
+  `DATE_FIELDS` in `nl_filters.py` and to `_filter_query` in `candidates.py`.
 - The offline parser (`local-markdown-v4`) reads header fields in French and English: birth date
   (`25 mai 1991`, ISO, `dd/mm/yyyy`), age (`31 ans`), marital status (canonical `Married`/`Single`/
   `Divorced`/`Widowed`), city/country (country normalized to English, e.g. `Maroc` → `Morocco`) and
@@ -210,3 +209,4 @@ uv add "<pkg>"                        # quote extras: uv add "markitdown[pdf]"
   log/documents; `/workflow/logs` needs `view_workflow` while `/workflow/stats` and
   `/workflow/uploads` stay open for the dashboard; `_id` is never
   serialized. Schema and indexes: `docs/database.md`.
+- `GET /documents/{id}` now returns `converter` and `steps` (`DocumentStep`: status/at/error/reason/path/chars); `_to_response` in `app/routers/documents.py` re-stamps naive Mongo times as UTC. The worker writes `steps.ocr.status="running"` before OCR and overwrites it with `done` + `chars` after; the frontend Queue (shadcn `Trace`) derives stages from these real steps: OCR item appears only when OCR ran ("Recovering text with OCR" → "N chars recovered"); text-layer PDFs show 5 items, no OCR row. Tests: `test_get_document_exposes_converter_and_steps` + worker running-marker probe in `test_process_recovers_scanned_text_with_ocr` (156 passed).

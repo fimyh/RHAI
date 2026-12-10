@@ -1,93 +1,164 @@
-# RHAI
+# RHAI — Agent Instructions
 
-Two projects, two toolchains, no shared build: `backend/` (FastAPI API + a separate conversion/extraction worker; uv, Python 3.14) and `frontend/` (Next.js 16, React 19, Tailwind 4, shadcn on **Base UI**, TanStack Table). Run every command from the project directory.
+Two projects, two toolchains, no shared build: `backend/` (FastAPI API + worker; uv, Python 3.14) and `frontend/` (Next.js 16, React 19, Tailwind 4, shadcn on **Base UI**, TanStack Table). Run every command from the project directory.
 
-Auth + RBAC + CI are in place: JWT cookie sessions gate every route except `/health`, `/auth/login` and the FastAPI docs; GitHub Actions runs both suites on push/PR. Entrypoints: `backend/app/main.py` (API, middleware + lifespan), `backend/app/worker.py` (separate process), `frontend/app/` (App Router).
+Auth + RBAC + CI are in place: JWT cookie sessions gate every route except `/health`, `/auth/login`, and FastAPI docs. GitHub Actions runs both suites on push/PR.
 
-## Dev stack
-
-Nothing auto-starts. Root `start.bat` is the human launcher (mongod if needed → worker → API :8000 → `npm run dev` :3000, and `npm install` when `frontend/node_modules` is missing) but it **fails from the agent harness**: its `cmd /k` windows trigger "la redirection de l'entrée n'est pas prise en charge". Start the pieces yourself, in this order:
+## Dev Stack — Start Order (manual, no auto-start)
 
 ```powershell
+# 1. MongoDB (local install, not Docker)
 & "F:\MongoDB\mongodb\bin\mongod.exe" --dbpath "F:\MongoDB\data" --bind_ip 127.0.0.1 --port 27017
-uv run python -m app.worker            # from backend/ — no hot reload
-uv run uvicorn app.main:app --reload   # from backend/
-npm run dev                            # from frontend/
+
+# 2. Worker (no hot reload — restart after app/ or scripts/ edits)
+cd backend && uv run python -m app.worker
+
+# 3. API (uvicorn --reload reloads itself)
+cd backend && uv run uvicorn app.main:app --reload
+
+# 4. Frontend
+cd frontend && npm run dev
 ```
 
-- Liveness check: `netstat.exe -ano | findstr LISTENING | findstr /R ":27017 :8000 :3000"` and `curl.exe -s http://127.0.0.1:8000/health`. In PowerShell, bare `curl` is `Invoke-WebRequest` — always `curl.exe`.
-- Mongo is that local install, not Docker. Never bind 27017 in a compose file: it would silently serve a different database.
-- Without the worker, uploads stay `queued`. Restart it after `app/` or `scripts/` edits (`uvicorn --reload` reloads itself). A harness restart kills these background shells and the ports go quiet — relaunch them.
-- `uv sync` after pulling; **uv only**, never pip or `requirements.txt`. Quote extras: `uv add "markitdown[pdf]"`.
+- Liveness: `netstat.exe -ano | findstr LISTENING | findstr /R ":27017 :8000 :3000"` + `curl.exe -s http://127.0.0.1:8000/health`
+- `uv sync` after pulling; **uv only**, never pip. Quote extras: `uv add "markitdown[pdf]"`
+- `start.bat` fails from agent harness (`cmd /k` redirection) — start pieces manually as above
+- Mongo is local install; never bind 27017 in compose (would serve different DB)
+- Harness restart kills background shells — relaunch all three
+- Stop `npm run dev` before `npm run build`; concurrent runs corrupt `.next`
 
 ## Auth & RBAC
 
-- `backend/app/auth.py`: PBKDF2 passwords, HS256 JWT in an HttpOnly `rhai_session` cookie (or `Authorization: Bearer`). `app/main.py` middleware decodes it on every request, compares its `ver` claim with `users.token_version`, then sets `request.state.user / role / permissions`; a stale/missing user is `401`. Editing a role's permissions bumps every holder, editing a user (role or password) bumps that user, so old sessions die immediately and must sign in again. Rotating `AUTH_SECRET` invalidates every session.
-- `uv run python -m scripts.create_user <username> <password> [--role admin|recruiter|guest|<custom>]` from `backend/` (needs Mongo; re-running rotates the password and updates the role). An unknown role errors — create it on `/users` first.
-- `backend/app/rbac.py`: nine permissions (`view`, `view_pii`, `edit`, `upload`, `erase`, `view_archived`, `view_workflow`, `ai_search`, `manage_users`); built-in `admin`/`recruiter`/`guest` seeded into `roles` at startup but always readable from defaults. A permission added to `PERMISSIONS` is not retro-granted to stored role docs — tick it on the Roles tab (or reseed). `admin` is `PROTECTED_ROLE` — it may never lose `manage_users`. Route guards use `require_permissions("edit")`, `"upload"`, `"erase"`, `"view_archived"`, `"view_workflow"`, `"ai_search"`, `"manage_users"` — never role names.
-- `AUTH_SECRET` defaults to a dev value — set a real one in `backend/.env` before the stack leaves localhost. `AUTH_TOKEN_TTL_MINUTES` defaults 480. `RETENTION_DAYS` defaults 730; `documents.retention_until` is shown but nothing purges automatically.
+- JWT in HttpOnly `rhai_session` cookie (or `Authorization: Bearer`). Middleware decodes on every request, compares `ver` claim with `users.token_version`, sets `request.state.user / role / permissions`. Stale/missing = 401.
+- Permissions (9): `view`, `view_pii`, `edit`, `upload`, `erase`, `view_archived`, `view_workflow`, `ai_search`, `manage_users`
+- Built-in roles: `admin` (all), `recruiter` (view, view_pii, edit, upload, ai_search), `guest` (view only)
+- Route guards use `require_permissions("...")` — never role names
+- Editing a role's permissions bumps `token_version` for all holders; editing a user (role/password) bumps that user — old sessions die, must re-login
+- `AUTH_SECRET` defaults to dev value — set real one in `backend/.env` before leaving localhost
+- Create users: `uv run python -m scripts.create_user <username> <password> [--role admin|recruiter|guest|<custom>]` from `backend/`
 
-## Verify
+## Backend Key Endpoints
 
-No lint, formatter, separate typecheck script, pre-commit or `opencode.json` here — do not hunt for one. Verification is `uv run pytest` for the backend and `npm run build` + `npm test` for the frontend; `.github/workflows/ci.yml` runs exactly those (`uv sync --frozen`, `uv run pytest -q`; `npm ci`, `npm run build`, `npm test`). CI uses frozen lockfiles, so a dependency change must commit `backend/uv.lock` / `frontend/package-lock.json`.
+- `GET /health` — public
+- `POST /documents` — requires `upload`; SHA-256 dedupe (202 new, 200 existing); `%PDF-` magic bytes, 10 MiB cap
+- `GET /documents` — newest 100 active, no pagination
+- `GET /documents/{id}` — returns `converter`, `steps` (per-step status/times)
+- `GET /documents/{id}/download` — requires `view_pii`
+- `GET /candidates` — AND-filtered, default `page_size=5` max 100; `archived=true` requires `view_archived`
+- `POST /candidates/chat` — requires `ai_search`; RAG-style: thread + filters → `{reply, filters, candidates, summary, total}`
+- `GET/PUT /candidates/{id}/profile` — reduced shape (no phone/DOB); PUT replaces list fields wholesale
+- `PATCH /candidates/{id}/favorite` | `PATCH /candidates/{id}/feedback` (RH notes/rating)
+- `POST /candidates/{id}/reextract` — sets `status=queued` + `reextract: true` (409 if already queued/converting)
+- `DELETE /candidates/{id}` — soft archive (moves PDF/MD to `archive/`)
+- `DELETE /candidates/{id}/erase` — hard delete (all records + files including archive)
+- `GET /workflow/logs` (`document_id=`, `limit=`) | `GET /workflow/stats` | `GET /workflow/uploads` (`days=`, default 30)
+- `GET /audit/logs` (`username=`, `limit=`, requires `manage_users`)
 
-- `uv run pytest` needs no Mongo: `ASGITransport` skips the lifespan and DB calls are patched to `tests/fakes.py`; the auth middleware also looks up `users` on every request, so patch `app.main.get_db` and log in against `seeded_db`. One test: `uv run pytest tests/test_api.py::test_health`. `pyproject.toml` sets `asyncio_mode = "auto"` and `pythonpath = ["."]`, so run from `backend/` and do not add `@pytest.mark.asyncio`. Tests that run the lifespan or call `get_db()` need a live Mongo. `tests/test_converter.py` asserts PDF content, not exact whitespace.
-- `npm test` runs `lib/documents.test.ts` and `lib/candidates.test.ts` (`node --experimental-strip-types --test`); run one with `node --experimental-strip-types --test lib/candidates.test.ts`. There is no runner config, so a new test file must be added to that script. `npm run build` is the typecheck.
-- Stop `npm run dev` before `npm run build` and keep exactly one dev server: both write `frontend/.next`, and concurrent runs corrupt the Turbopack cache until `.next` is deleted and dev restarted.
+## Critical Backend Invariants
 
-## Backend wiring
+- **Worker is separate process** — no hot reload. Restart after `app/` or `scripts/` edits.
+- **Conversion/extraction never in request handler** — `documents.status` + `claimed_at` = queue. Worker requeues `converting` >10min at startup/every 60s. After 3 attempts → `failed`.
+- **markitdown only in `app/converter.py`** behind `DocumentConverter`. Call via `asyncio.to_thread`, never from handler. No OCR.
+- **OCR fallback** (`app/ocr.py`, RapidOCR + pypdfium2) runs only on `looks_scanned()` (<200 chars) when `OCR_ENABLED=true`. Replaces `documents.markdown` with `converter="rapidocr"`, then same extractor runs. Still short → `needs_ocr`.
+- **One LLM call, one pass** — worker calls `scripts/extract_candidates.process_one` after conversion. Backfill script is only for crashed `converted` docs. `--force` rewrites `done` docs in place.
+- **Candidate filters built in one place**: `_filter_query` in `backend/app/routers/candidates.py`. Adding operator there → must teach `backend/tests/fakes.py` (understands `$or`, `$and`, `$all`, `$ne`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$regex` + `$options`; unknown operator silently matches everything).
+- **Searchable fields normalized on write AND read** — country uses `canonical_country` (only mapping). Text criteria use `_rx` (case/accent-insensitive).
+- **Archiving is soft, uneven**: `GET /documents` hides archived, `GET /documents/{id}` returns them, `/download` 404s them; candidate routes 404 archived, `?archived=true` lists only archived (requires `view_archived`). No restore endpoint — re-upload returns 200 (dedupe) but stays archived.
+- **Dedupe**: `dedupe_key` = sha256(`email:<lower>`) else sha256(`phone:<digits>`); `duplicate_of` = oldest active sharing key. Recomputed on `process_one` and `PUT /profile`. Table shows **Duplicate** badge. Nothing merges/deletes automatically.
+- **Extraction pipeline in `scripts/extract_candidates.py` (`process_one`), not `app/`** — editing script changes production extraction.
+- **`workflow_logs` append-only** via `app/workflow_log.py` (unique `document_id+pipeline+step+at`). Never log CV text.
+- **`audit_logs`** — auth middleware records every authenticated request (method, path, status, IP — no query/body). `POST /auth/login` records success/failure. Skips: `/auth/me`, upload poll, audit read itself.
 
-- Endpoints: `GET /health`; `POST /documents` (requires `upload`; SHA-256 dedupe — `202` when newly queued, `200` when the PDF already exists; `%PDF-` magic bytes, 10 MiB cap); `GET /documents` (newest 100 active, no pagination); `GET /documents/{id}`; `GET /documents/{id}/download` (requires `view_pii`); `GET /candidates` where every criterion ANDs: `q,name,email,phone,skills(repeatable = must have all),company,role,school,degree,language,certification,city,country,summary,source_language,extraction_model,judgment,notes,min_rating,max_rating,min_quality,max_quality,imported_from,imported_to,favorite,archived,page,page_size` (**default `page_size` is 5**, max 100 — a test that expects "all" items paginates or passes `page_size`; `judgment`/`notes` match `rh_judgment`/`felt_experience`, not free text); `POST /candidates/chat` (requires `ai_search`; the thread + current filters → `{reply, filters}`, no search, and `email`/`phone` are dropped without `view_pii`; `503` when `LLM_ENABLED=false`); `GET`/`PUT /candidates/{document_id}/profile`; `PATCH /candidates/{document_id}/favorite`; `PATCH /candidates/{document_id}/feedback`; `POST /candidates/{document_id}/reextract`; `DELETE /candidates/{document_id}`; `DELETE /candidates/{document_id}/erase` (hard delete); `GET /workflow/logs` (`document_id=`, `limit=`); `GET /workflow/stats`; `GET /workflow/uploads` (`days=`, default 30, per-day upload counts for the dashboard chart); `GET /audit/logs` (`username=`, `limit=`, requires `manage_users`).
-- Candidate filters are built in one place, `_filter_query` in `backend/app/routers/candidates.py`. When you add an operator there, teach `backend/tests/fakes.py` too: it only understands `$or`, `$and`, `$all`, `$ne`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$regex` (+`$options`), and an operator it does not know silently matches **everything**, so a filtered test passes for the wrong reason.
-- A searchable field must be normalized on **write** and on **read**, or the filter silently returns nothing: country is the worked example — `canonical_country` (`backend/app/extraction.py`) is the only mapping, applied by `clean_profile` (which both collections go through) and by the `country=` filter. Text criteria go through `_rx`, which is case- and accent-insensitive: a CV that stores `Fes` must match RH typing `Fès`.
-- Archiving is a soft remove written to all three records (`candidates`, `candidate_profiles`, `documents`) and the PDF/markdown move to `archive/`. It is deliberately uneven: `GET /documents` hides archived docs, `GET /documents/{id}` still returns them, `/download` 404s them; every other candidate route 404s them and `?archived=true` lists only archived ones (it requires `view_archived`, admin by default). The worker claim and `extract_candidates` skip archived docs; `process_pdfs` needs no filter because the file is gone from `data/uploads`. There is no restore endpoint — re-uploading the same archived PDF returns `200` (SHA-256 dedupe) and does **not** unarchive it. `DELETE /candidates/{document_id}/erase` is the separate hard path: it deletes all three records plus `workflow_logs` and unlinks every copy (`storage_ref`, `md_backup_ref`, `md_storage_ref`, upload, `extracted_md/`, batch markdown, `archive/`), archived or not — archive is reversible, erasure is not.
-- `POST /candidates/{document_id}/reextract` only sets `status=queued` + `reextract: true` (`409` if already `queued` or `converting`); the worker re-converts from the stored PDF and refreshes the extraction in place. RH feedback survives, `PUT /profile` edits do not — the details page warns before queuing.
-- `candidates.dedupe_key`/`duplicate_of` (`backend/app/dedupe.py`) catch the same person across re-saved PDFs, which SHA-256 cannot: the key is `sha256("email:<lowercased>")`, else `sha256("phone:<digits>")`, and `duplicate_of` is the oldest active row sharing it. `process_one` and `PUT /profile` both recompute it; `GET /candidates` exposes `duplicate_of` and the table shows a **Duplicate** badge. Nothing merges or deletes automatically — the duplicate person (one email, two PDFs) is real in this corpus and must not be silently dropped.
-- The extraction pipeline lives in `scripts/extract_candidates.py` (`process_one`), **not** in `app/`: the worker imports it. Editing that script changes production extraction, not just the backfill.
-- `workflow_logs` is append-only, written through `app/workflow_log.py` (unique `document_id+pipeline+step+at`) and read by `GET /workflow/logs` + `/workflow/stats` (the `/workflow` page); erasure is its only delete. Never log CV text there.
-- `audit_logs` is the user-action trail: `app/main.py` records every authenticated request, reads included (method, path, status, IP — no query string or body), while `POST /auth/login` records success/failure; `GET /audit/logs` + the `/audit` page read it behind `manage_users`. `/auth/me`, the upload poll and the audit read itself are the only skips, so polling cannot flood it. `scripts.clean_all` wipes it.
+## Extraction Pipeline
 
-## Extraction pipeline
+- `CVProfile.quality` (`cv-json-v5`): `score` (0-10), `verdict`, `gaps[]`, `flags[]`. Rides same extraction call. Reaches `candidates` via `model_dump`, not in `candidate_profiles`. Profile GET merges it back. Offline parser leaves `null` → UI shows "Not assessed".
+- `usage.total_tokens` → `documents.tokens_used` (0 for offline parser)
+- Every extraction cleaned by `clean_profile` (`app/extraction.py`) before storage: drops bullets, badges, level qualifiers, action verbs, fragments; merges split cells. `CVProfile` scalars stay optional (`T | None = None`) — never invent defaults.
+- `date_of_birth` and work dates stored as UTC `datetime`; unknown = `None`. Country stored in English (`Maroc` → `Morocco`). `is_current` always boolean.
+- Pin `LLM_MODEL` for reproducibility (router models like `openrouter/free` vary per run). Prompt/`LLM_PROMPT_VERSION` change only affects new docs — existing keep old `prompt_version` until `--force` rewrites.
+- `backend/.env` overrides every documented default — check it before assuming `LLM_ENABLED` or model.
 
-- One LLM call, one pass: the worker calls `scripts/extract_candidates.process_one` after conversion, so `converted → extracting → done` needs no separate process. `scripts/extract_candidates.py` is only a backfill for docs left in `converted` (e.g. a crash between the two writes). Re-extraction with `--force` refreshes every `done` doc in place.
-- `CVProfile.quality` (`cv-json-v5`) is the model's rubric read of the CV as a document: `score` (int, clamped to 0-10 by a field validator), `verdict`, `gaps[]`, `flags[]`. It rides the same extraction call — never add a second one — reaches `candidates` through `model_dump`, is **not** projected into `candidate_profiles`, and the profile GET merges it back from `candidates` like the RH feedback fields. `PUT /profile` rebuilds the candidate from `CVProfile.model_validate`, so an RH edit preserves it. The offline parser leaves it `null`, which the UI shows as "Not assessed". The prompt must keep judging the document only: no age, photo, marital status, nationality or other protected characteristic, and no claim of competence, seniority or honesty.
-- `usage.total_tokens` from the LLM reply is stored on `documents.tokens_used` (0 for the offline parser) and returned by `GET /documents/{id}`.
-- `markitdown` is imported only in `backend/app/converter.py`, behind `DocumentConverter`, so swapping in PyMuPDF/Azure DI is a one-file change. `to_markdown` is sync/CPU-bound: call it via `asyncio.to_thread`, never from a handler. `looks_scanned()` (<200 chars) is a heuristic; `markitdown` does not OCR. Calibrate the threshold on the client's real corpus. The OCR fallback lives in `backend/app/ocr.py` (RapidOCR + pypdfium2, optional `ocr` extra, `OCR_ENABLED=false` by default); it only runs on `looks_scanned()` text, its output replaces `documents.markdown` (`converter="rapidocr"`, `steps.ocr`) and goes through the same extractor — never a second extraction path. Short or failed OCR still ends in `needs_ocr`.
-- Every extraction is cleaned by `clean_profile` (`app/extraction.py`) before it is stored: bullet marks, `@Certified` badges, standalone level qualifiers, one-word action verbs and sentence fragments are dropped, and split-cell values are merged back. `CVProfile` scalars stay optional (`T | None = None`); never invent a default, or you fabricate a candidate. `date_of_birth` and work dates are stored as UTC `datetime`; unknown values stay `None`. Country is stored in English (`Maroc` → `Morocco`) and `is_current` is always a boolean.
-- Pin `LLM_MODEL` for reproducible output: router models such as `openrouter/free` return a different extraction per run. A prompt/`LLM_PROMPT_VERSION` change only affects **new** documents — existing candidates keep the old `prompt_version` (and a `null` `quality` from `cv-json-v4` or the offline parser) until `scripts/extract_candidates.py --force` rewrites them. `backend/.env` overrides every documented default, so check it before assuming `LLM_ENABLED` or the model.
+## Frontend Pages & Quirks
 
-## Frontend pages
+- `components/app-shell.tsx` gates UI: calls `GET /api/auth/me`, redirects to `/login` on 401
+- `/dashboard` — KPI cards + pipeline breakdown (`/workflow/stats`) + 30-day upload chart (`/workflow/uploads`)
+- `/` — uploads PDFs, polls `GET /api/documents/{id}` until `isTerminal`; without `upload` permission shows "Upload not allowed"
+- Workflow card uses shadcn Queue pattern (`Trace`/`TraceCollapsible`) — stages from real backend `steps` (OCR item appears only when OCR ran)
+- `STATUS_HINTS`, `STATUS_TOASTS`, `WORKFLOW_STAGES` in `app/page.tsx` are `Record<DocumentStatus, …>` — new backend status breaks build until all three updated
+- `/candidates`, `/candidates/favorites`, `/candidates/archived` reuse `CandidatesTable` (archived read-only; `/archived` requires `view_archived`)
+- `/candidates/filters` — tabbed form, each tab badged with filled count; "N matching" badge rides table's `onTotal` callback (no second request)
+- `/candidates/{documentId}` — profile, saves notes/rating via `PATCH /feedback`, queues `POST /reextract` behind confirm
+- `/workflow` requires `view_workflow` (admin default) — renders `workflow_logs` via `/workflow/stats` + `/workflow/logs`
+- `/ai-chat` requires `ai_search` (admin+recruiter default) — RAG-style: prompt → LLM generates filters → backend searches → LLM summarizes → `{reply, filters, candidates, summary, total}`
+- `/users` requires `manage_users` — Users tab + Roles & permissions tab (built-ins protected, `admin` cannot lose `manage_users`)
+- `/audit` requires `manage_users` — newest `audit_logs` with username filter
+- `components/app-sidebar.tsx` filters links by `session.permissions`
+- `favorite` on `candidates`, never localStorage. `candidate_profiles` holds no RH feedback.
+- Emails blurred in table/details when session lacks `view_pii` (server-side masking separate)
+- Candidate completeness computed in browser, never stored: `listCompleteness`/`profileCompleteness` in `lib/candidates.ts` (5 fields: name, email, location, ≥1 skill, ≥1 role with company/title)
+- Quality column = `n/5` (RH fields) + `AI n/10` (from `quality_score`). Extraction column = icon only (document vs scan for `rapidocr`)
 
-- `frontend/components/app-shell.tsx` gates the UI: it calls `GET /api/auth/me`, redirects to `/login` on 401, and only then renders the sidebar/header. `/login` is the one page rendered outside that chrome. The sidebar footer's avatar dropdown holds Settings and Sign out; Sign out calls `POST /auth/logout`.
-- `/dashboard` is the landing page after sign-in: KPI cards (active candidates, documents, success rate, failures) and the per-status pipeline breakdown from `GET /workflow/stats`, plus a 30-day upload chart from `GET /workflow/uploads` — no dedicated endpoint.
-- `/` uploads one or more PDFs and polls `GET /api/documents/{id}` until `isTerminal`; without the `upload` permission the page shows "Upload not allowed" instead of the picker. The last id lives in localStorage (`rhai:last-document`) and a run ending in any terminal status (`done`, `needs_ocr`, `failed`) clears the chain, the card and the saved id ~2s later; only the `done` toast is closed, so a failure reason stays on screen. A duplicate upload answers `200` and shows an "Already uploaded" toast instead of the status toast. Files are posted sequentially (one failure names the file and keeps the ones already uploaded); the chain follows the first document that is not terminal, and a batch card links to `/documents`.
-- `STATUS_HINTS`, `STATUS_TOASTS` and `WORKFLOW_STAGES` in `frontend/app/page.tsx` are `Record<DocumentStatus, …>` / fixed arrays: a new backend status breaks `npm run build` until all three are updated.
-- `needs_ocr` is terminal unless `OCR_ENABLED=true` (needs the `ocr` extra): then the worker re-reads the pages once and the document still ends `needs_ocr` if the text stays short. The copy must say "not enough text", never "OCR required": `looks_scanned()` fires on a scan **or** an almost empty page. Measured on this corpus the split is 0-151 chars vs 2989+, so 200 is correct — do not raise it to silence a false positive without re-measuring.
-- `/documents` is a table with a PDF download action. `/candidates`, `/candidates/favorites` and `/candidates/archived` reuse `CandidatesTable` (archived rows read-only; `/candidates/archived` needs `view_archived`, admin by default, and redirects other roles to `/dashboard`); `/candidates/filters` is the search engine — `CandidateSearch` holds every criterion in a tabbed form (six groups, each tab badged with its filled count), passes `filters` down to that same `CandidatesTable`, and its "N matching" badge rides the table's `onTotal` callback so it never costs a second request; the table keeps its own quick-text box that ANDs with them. Row actions open the profile `Sheet`, edit via `PUT /profile` — send the **full** GET shape, PUT replaces list fields wholesale — or soft-archive via `DELETE` after a confirm dialog. `/candidates/{documentId}` renders the profile, saves notes/rating via `PATCH /feedback` and queues `POST /reextract` behind a confirm dialog. `/workflow` requires `view_workflow` (admin by default; other roles redirect to `/dashboard`) and renders `workflow_logs` (counts, average step durations, newest events) through `GET /workflow/stats` + `GET /workflow/logs`; `/ai-chat` ("AI Search", `NLSearch`) requires `ai_search` (admin and recruiter by default; other roles redirect to `/dashboard`); it keeps the whole thread, posts it with the current filters to `POST /candidates/chat`, renders the assistant's reply and the current criteria read-only (no candidate data reaches the model), and reruns the same `CandidatesTable` on every turn; `/settings` is a localStorage dark-mode toggle; `/login` posts to `POST /auth/login`. `/users` requires `manage_users` (sidebar entry filtered on the session's permissions, other roles redirect to `/dashboard`): its Users tab lists logins through `GET /users`, creates them, edits role/password and deletes with confirmation; its Roles & permissions tab toggles the nine permissions per role and creates/deletes custom roles through `/roles`. Built-in roles cannot be deleted and `admin` cannot lose `manage_users`. `/audit` requires `manage_users`: newest `audit_logs` entries (when, user, role, method + path, status, IP) with a username filter.
-- `components/app-sidebar.tsx` receives `session` and filters links/children by permission.
-- `favorite` lives on `candidates`, never localStorage. `candidate_profiles` holds no RH feedback.
-- Contact emails in `CandidatesTable`/`candidate-details.tsx` are blurred when the session lacks `view_pii`; roles holding it see the real value. Server-side masking is separate. Profile summaries render through `react-markdown` in both the details page and the row sheet's read-only view (no raw HTML); the edit sheet's `Textarea` stays plain Markdown.
-- Candidate completeness ("does the CV have what RH needs") is computed in the browser and never stored: `listCompleteness` / `profileCompleteness` in `frontend/lib/candidates.ts` check five fields (name, email, location, ≥1 skill, ≥1 role with company/title) from data both candidate endpoints already return. `CandidatesTable` has a **Quality** column (`n/5` + `AI n/10`) and the details header repeats both badges. Do not persist the score — `PUT /profile` edits would stale it; education/languages are excluded on purpose. The **Extraction** column is icon-only: a document icon for the PDF text layer, a scan icon for `documents.converter="rapidocr"` (tooltip spells it out; list items carry `converter`, read from `documents` in one extra query per page).
-- Shared 0-10 scale: `scoreBadgeClass` in `frontend/lib/candidates.ts` colours both the RH rating badge and the AI quality badge.
-- The AI quality read (`cv-json-v5`) rides the same extraction call: `QualityAssessment` lands on `candidates` via `model_dump`, is absent from `candidate_profiles`, and the profile GET returns it from `candidates`. List items expose `quality_score` only — verdict/gaps/flags stay on the profile endpoint so lists stay small. Offline extraction (`LLM_ENABLED=false`) leaves it `None` — hence "Not assessed" / `AI —` in the UI.
+## Frontend Stack Quirks (Next 16 + Base UI)
 
-## Frontend quirks (Next 16 + Base UI)
+- `components.json` uses `base-nova` style on **Base UI, not Radix**: composition = `render={<Link href="…" />}`, not `asChild`; `Button` as non-button needs `nativeButton={false}`; link as button = `<a className={buttonVariants(…)}>`
+- Icons = `lucide-react`; `cn` = npm package `cn` (`lib/utils.ts` re-exports); new primitives = `npx shadcn add <name>`
+- Base UI `Tabs` unmounts inactive panels — keep form state in React state (as `CandidateSearch` does with `draft`)
+- `app/**/page.tsx` = thin wrappers; fetching/state in `use client` components under `components/**` with `cache: "no-store"`
+- `next.config.ts` rewrites `/api/*` → `http://127.0.0.1:8000` (override with `BACKEND_URL`); `allowedDevOrigins: ["127.0.0.1"]` — backend needs no CORS
+- **Next 16 differs from training data** — read `frontend/node_modules/next/dist/docs/` before writing frontend code
+- `frontend/AGENTS.md` auto-regenerated by `next dev` — commit with your work
 
-- `components.json` uses the `base-nova` style on **Base UI, not Radix**: composition is `render={<Link href="…" />}`, not `asChild`; a `Button` rendering a non-button element needs `nativeButton={false}`; a link styled as a button is `<a className={buttonVariants(…)}>`. Icons are `lucide-react`; `cn` is the npm package `cn` (`lib/utils.ts` only re-exports it); new primitives come from `npx shadcn add <name>`.
-- Base UI `Tabs` unmounts inactive panels: keep form state in React state (as `CandidateSearch` does with its `draft`), never rely on inputs staying mounted.
-- `app/**/page.tsx` are thin wrappers; fetching and state live in `use client` components under `components/**`, whose GETs pass `cache: "no-store"`. `next.config.ts` rewrites `/api/*` → `http://127.0.0.1:8000` (override with `BACKEND_URL` before `dev`/`build`) and sets `allowedDevOrigins: ["127.0.0.1"]`, so the backend needs no CORS.
-- Next 16 differs from training data: read `frontend/node_modules/next/dist/docs/` before writing frontend code. `frontend/AGENTS.md` is regenerated by `next dev` — commit it with your work.
+## Internationalization (i18n)
 
-## Contracts duplicated across projects
+- English (`en`) and French (`fr`) via `frontend/lib/i18n.tsx`
+- `LanguageProvider` wraps app in `app-shell.tsx`; persists in `localStorage` (`rhai:locale`)
+- Use `useLanguage()` hook: `{ locale, setLocale, t }` where `t(key)` looks up translations
+- Add keys to both `en` and `fr` objects in `i18n.tsx`; keep in sync
+- Settings page (`/settings`) has language `Select` (EN/FR); changes apply immediately
 
-- Status/API shapes are duplicated: `backend/app/models.py` ↔ `frontend/lib/documents.ts` (`TERMINAL`) and `frontend/lib/candidates.ts` (`CandidateListItem`, `CandidateProfile`, `CandidateFilters`); workflow shapes are a third copy in `frontend/lib/workflow.ts` ↔ `app/routers/workflow.py`. The worker finishes `converted` docs in the same pass, so only `needs_ocr`, `done` and `failed` are terminal. Update both sides when a status or response field changes.
-- Auth shapes are duplicated: `frontend/lib/users.ts` (`PERMISSIONS`, `Role`, `User`) ↔ `app/rbac.py` (`PERMISSIONS`, the built-in role sets) and `app/routers/{users,roles}.py`; `Session.permissions` comes from `GET /auth/me`. Add a permission in both places.
-- One extraction, one LLM call, two collections: the worker writes legacy `candidates` (what `/candidates` serves) and the richer `candidate_profiles` (`backend/app/profiles.py`) from the same `CVProfile`. Never add a second agent call.
+## Contracts Duplicated Across Projects
 
-## Git, privacy and docs
+- Status/API shapes: `backend/app/models.py` ↔ `frontend/lib/documents.ts` (`TERMINAL`, `DocumentStep`, `DocumentResponse.converter`/`steps`) and `frontend/lib/candidates.ts` (`CandidateListItem`, `CandidateProfile`, `CandidateFilters`)
+- Workflow shapes: `frontend/lib/workflow.ts` ↔ `app/routers/workflow.py`
+- Auth shapes: `frontend/lib/users.ts` (`PERMISSIONS`, `Role`, `User`) ↔ `app/rbac.py` + `app/routers/{users,roles}.py`; `Session.permissions` from `GET /auth/me`
+- **Update both sides when status/response field changes**
+- One extraction, one LLM call, two collections: worker writes `candidates` (served by `/candidates`) and `candidate_profiles` (`app/profiles.py`) from same `CVProfile` — never add second LLM call
 
-- `.gitattributes` sets `* -text` (byte-for-byte). Never enable line-ending normalization (`core.autocrlf`, formatter `end_of_line` settings): it rewrites `tests/fixtures/sample.pdf` and can corrupt it.
-- `backend/.env`, `backend/data/`, `backend/extracted_md/`, `backend/archive/`, `backend/worker-debug.log` and `backend/or.txt` are gitignored — never commit CV text, PDFs or keys. `app/config.py` loads `.env` with `setdefault`, so shell values win; copy `.env.example` (defaults: `mongodb://localhost:27017`, db `rhai`, `data/uploads`, 10 MiB, `LLM_ENABLED=false`, `LLM_PROVIDER=ollama`, `LLM_MODEL=llama3.1`, `AUTH_SECRET=dev-insecure-…`, `AUTH_TOKEN_TTL_MINUTES=480`, `RETENTION_DAYS=730`, `OCR_ENABLED=false`).
-- Mongo-backed scripts, from `backend/`: `uv run python -m scripts.seed` (idempotent, 100 dummy docs), `scripts.process_pdfs`, `scripts.extract_candidates`, `scripts.check_extraction` (read-only quality gate over the live corpus — name/email/skills/experiences per `done` document, exits 1 on a shell; it cannot be a CI test because the corpus is CV text); `scripts.create_user`; `scripts.clean_all --yes` (irreversible: wipes all five collections and every PDF/markdown copy, archive included). `process_pdfs` and `extract_candidates` take `--interval SECONDS`, and only `extract_candidates --force` refreshes every `done` doc's `candidates` + `candidate_profiles` in place.
-- Docs move with the code: when endpoints, statuses or collections change, update `README.md` (including its "Interventions by date" log), `backend/README.md`, `backend/docs/database.md` and the tests. Deeper backend invariants live in `backend/AGENTS.md`; the root `README.md` is the overview.
-- `RHAI_EVOL.md` is an aspirational roadmap (GDPR, OCR, dashboards, job matching, …) — **not implemented** as a whole. Do not build from it unless asked; JWT auth with admin-managed roles plus the local OCR fallback (`app/ocr.py`) are the roadmap items that shipped.
+## Git, Privacy, Docs
+
+- `.gitattributes` = `* -text` (byte-for-byte). Never enable line-ending normalization — rewrites `tests/fixtures/sample.pdf` and corrupts it
+- Gitignored (never commit): `backend/.env`, `backend/data/`, `backend/extracted_md/`, `backend/archive/`, `backend/worker-debug.log`, `backend/or.txt`
+- `app/config.py` loads `.env` with `setdefault` — shell values win; copy `.env.example` (defaults: `mongodb://localhost:27017`, db `rhai`, `data/uploads`, 10 MiB, `LLM_ENABLED=false`, `LLM_PROVIDER=ollama`, `LLM_MODEL=llama3.1`, `AUTH_SECRET=dev-insecure-…`, `AUTH_TOKEN_TTL_MINUTES=480`, `RETENTION_DAYS=730`, `OCR_ENABLED=false`)
+- Mongo scripts (from `backend/`): `uv run python -m scripts.seed` (100 dummy docs), `scripts.process_pdfs`, `scripts.extract_candidates`, `scripts.check_extraction` (read-only quality gate, exits 1 on shell), `scripts.create_user`, `scripts.clean_all --yes` (irreversible: wipes all 5 collections + every PDF/MD copy)
+- Docs move with code: update `README.md` (incl. "Interventions by date"), `backend/README.md`, `backend/docs/database.md`, and tests when endpoints/statuses/collections change. Deeper backend invariants in `backend/AGENTS.md`
+- `RHAI_EVOL.md` = aspirational roadmap — **not implemented**. Do not build from it unless asked; JWT auth + admin-managed roles + local OCR fallback are the shipped items
+
+## Verification
+
+- No lint, formatter, separate typecheck, pre-commit, or `opencode.json`
+- Backend: `uv run pytest` (needs no Mongo — `ASGITransport` skips lifespan, DB patched to `tests/fakes.py`; patch `app.main.get_db` and log in against `seeded_db`; run from `backend/`; `pyproject.toml` sets `asyncio_mode = "auto"` and `pythonpath = ["."]` — no `@pytest.mark.asyncio`)
+  - One test: `uv run pytest tests/test_api.py::test_health`
+  - Tests running lifespan or calling `get_db()` need live Mongo
+  - `tests/test_converter.py` asserts PDF content, not exact whitespace
+- Frontend: `npm run build` + `npm test` (`node --experimental-strip-types --test` runs `lib/documents.test.ts` + `lib/candidates.test.ts`; no runner config — new test file must be added to script)
+  - One test: `node --experimental-strip-types --test lib/candidates.test.ts`
+  - `npm run build` is the typecheck
+
+## Key Files to Know
+
+| Area | Files |
+|------|-------|
+| API entry | `backend/app/main.py` |
+| Worker entry | `backend/app/worker.py` |
+| Auth | `backend/app/auth.py`, `backend/app/rbac.py` |
+| Conversion | `backend/app/converter.py` |
+| OCR | `backend/app/ocr.py` |
+| Extraction | `backend/scripts/extract_candidates.py` (`process_one`) |
+| Candidate filters | `backend/app/routers/candidates.py` (`_filter_query`) |
+| Test fakes | `backend/tests/fakes.py` |
+| Frontend shell | `frontend/components/app-shell.tsx` |
+| Upload page | `frontend/app/page.tsx` |
+| Candidates table | `frontend/components/candidates-table.tsx` |
+| Search | `frontend/components/candidate-search.tsx` |
+| Types (duplicated) | `backend/app/models.py` ↔ `frontend/lib/documents.ts` / `candidates.ts` / `workflow.ts` |
+| i18n | `frontend/lib/i18n.tsx` |

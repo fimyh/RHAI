@@ -59,65 +59,65 @@ import {
 } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
 import { isTerminal, type DocumentResponse, type DocumentStatus } from "@/lib/documents";
+import { useLanguage } from "@/lib/i18n";
 
 const STATUS_HINTS: Record<DocumentStatus, string> = {
-  queued: "Waiting for the worker to claim it.",
-  converting: "Reading the PDF text layer with markitdown.",
-  converted: "Markdown ready — extraction continues in the same pass.",
-  extracting: "Validating CVProfile and storing the candidate.",
-  done: "Candidate stored.",
-  needs_ocr:
-    "Too little text in this PDF to extract a candidate — it is either a scan or an almost empty page. Re-upload a readable PDF.",
-  failed: "Pipeline stopped on an error.",
+  queued: "statusQueued",
+  converting: "statusConverting",
+  converted: "statusConverted",
+  extracting: "statusExtracting",
+  done: "statusDone",
+  needs_ocr: "statusNeedsOcr",
+  failed: "statusFailed",
 };
 
 const STATUS_TOASTS: Record<
   DocumentStatus,
   { title: string; type: "success" | "info" | "warning" | "error" | "loading" }
 > = {
-  queued: { title: "Upload queued", type: "info" },
-  converting: { title: "Conversion started", type: "loading" },
-  converted: { title: "Conversion finished", type: "success" },
-  extracting: { title: "Extraction started", type: "loading" },
-  done: { title: "Extraction finished — candidate stored", type: "success" },
-  needs_ocr: { title: "Not enough text to process", type: "warning" },
-  failed: { title: "Processing failed", type: "error" },
+  queued: { title: "toastQueued", type: "info" },
+  converting: { title: "toastConverting", type: "loading" },
+  converted: { title: "toastConverted", type: "success" },
+  extracting: { title: "toastExtracting", type: "loading" },
+  done: { title: "toastDone", type: "success" },
+  needs_ocr: { title: "toastNeedsOcr", type: "warning" },
+  failed: { title: "toastFailed", type: "error" },
 };
 
 const WORKFLOW_STAGES = [
   {
     status: "queued",
-    label: "Queued the document",
-    detail: "waiting for worker",
+    label: "stageQueuedLabel",
+    detail: "stageQueuedDetail",
   },
   {
     status: "converting",
-    label: "Converting PDF to markdown",
-    detail: "markitdown text layer",
+    label: "stageConvertingLabel",
+    detail: "stageConvertingDetail",
   },
   {
     status: "converted",
-    label: "Converted and backed up",
-    detail: "markdown + .md backup",
+    label: "stageConvertedLabel",
+    detail: "stageConvertedDetail",
   },
   {
     status: "extracting",
-    label: "Extracting CVProfile",
-    detail: "validating candidate",
+    label: "stageExtractingLabel",
+    detail: "stageExtractingDetail",
   },
   {
     status: "done",
-    label: "Stored the candidate",
-    detail: "pipeline complete",
+    label: "stageDoneLabel",
+    detail: "stageDoneDetail",
   },
 ] as const;
 
 const ATTACHMENT_STATE_LABELS = {
-  idle: "Ready to upload",
-  uploading: "Uploading…",
-  processing: "Processing…",
-  error: "Upload failed",
-  done: "Uploaded",
+  idle: "attachIdle",
+  uploading: "attachUploading",
+  processing: "attachProcessing",
+  error: "attachError",
+  done: "attachDone",
 } as const;
 
 type TraceEvent = { status: DocumentStatus; at: number };
@@ -129,6 +129,7 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 });
 
 export default function Home() {
+  const { t } = useLanguage();
   const canUpload = (useSession()?.permissions ?? []).includes("upload");
   const [files, setFiles] = useState<File[]>([]);
   const [doc, setDoc] = useState<DocumentResponse | null>(null);
@@ -193,8 +194,8 @@ export default function Home() {
 
     const step = STATUS_TOASTS[status];
     toast.add({
-      title: step.title,
-      description: doc.error ?? STATUS_HINTS[status],
+      title: t(step.title),
+      description: doc.error ?? t(STATUS_HINTS[status]),
       type: step.type,
     });
 
@@ -355,8 +356,8 @@ export default function Home() {
       ? [
           {
             status: "ocr",
-            label: "Recovering text with OCR",
-            detail: ocrChars ? `${ocrChars} chars recovered` : "local RapidOCR",
+            label: "ocrRunning",
+            detail: ocrChars ? t("ocrCharsRecovered", { count: ocrChars }) : t("ocrLocal"),
           },
         ]
       : []),
@@ -401,7 +402,7 @@ export default function Home() {
         <TraceIcon>
           <ItemIcon />
         </TraceIcon>
-        <TraceTitle>{stage.label}</TraceTitle>
+        <TraceTitle>{t(stage.label)}</TraceTitle>
         <TraceDescription
           className={
             stage.state === "done" ? "text-green-600/70 dark:text-green-400/70" : undefined
@@ -409,8 +410,8 @@ export default function Home() {
         >
           {stage.index + 1}/{stage.total} ·{" "}
           {(stage.at !== undefined || stage.state === "done") &&
-            `${stage.at !== undefined ? timeFormatter.format(stage.at) : "done"} · `}
-          {stage.detail}
+            `${stage.at !== undefined ? timeFormatter.format(stage.at) : t("stageDoneLabelFallback")} · `}
+          {t(stage.detail)}
         </TraceDescription>
       </TraceLine>
     );
@@ -419,18 +420,18 @@ export default function Home() {
   return (
     <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-8 px-6 py-16 md:grid-cols-2">
       <div className="col-span-full flex flex-col gap-2">
-        <h1 className="text-2xl font-semibold tracking-tight">CV ingestion</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("cvIngestion")}</h1>
         <p className="text-sm text-muted-foreground">
-          Upload one or more PDFs. Their status follows the backend worker automatically.
+          {t("uploadDesc")}
         </p>
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          Backend health:
+          {t("backendHealth")}:
           <Badge
             aria-live="polite"
             variant={health === "ok" ? "default" : "secondary"}
             className={health === "ok" ? "bg-green-100 text-green-700" : undefined}
           >
-            {health ?? "checking…"}
+            {health ?? t("checking")}
           </Badge>
         </p>
       </div>
@@ -439,8 +440,8 @@ export default function Home() {
       <Card className="min-w-0">
         <form onSubmit={submit}>
           <CardHeader>
-            <CardTitle>Upload a CV</CardTitle>
-            <CardDescription>PDF files only.</CardDescription>
+            <CardTitle>{t("uploadCV")}</CardTitle>
+            <CardDescription>{t("pdfOnly")}</CardDescription>
           </CardHeader>
           <CardContent>
             <FieldGroup className="mt-2">
@@ -477,9 +478,9 @@ export default function Home() {
                 >
                   <UploadIcon />
                   <span className="text-sm font-medium">
-                    {dragging ? "Drop the PDFs here" : "Drop PDFs here or click to browse"}
+                    {dragging ? t("dropZoneActive") : t("dropZoneIdle")}
                   </span>
-                  <span className="text-xs text-muted-foreground">PDF only · up to 10 MB each</span>
+                  <span className="text-xs text-muted-foreground">{t("pdfOnlyMax")}</span>
                 </label>
                 {files.map((item, index) => (
                   <Attachment
@@ -495,7 +496,7 @@ export default function Home() {
                       <AttachmentDescription>
                         PDF · {Math.max(1, Math.ceil(item.size / 1024))} KB
                         {files.length === 1
-                          ? ` · ${ATTACHMENT_STATE_LABELS[attachmentState]}`
+                          ? ` · ${t(ATTACHMENT_STATE_LABELS[attachmentState])}`
                           : ""}
                       </AttachmentDescription>
                     </AttachmentContent>
@@ -517,12 +518,12 @@ export default function Home() {
             <Button type="submit" disabled={!files.length || busy}>
               {(uploading || workflowBusy) && <Spinner data-icon="inline-start" />}
               {uploading
-                ? `Uploading ${files.length}…`
+                ? t("uploadingCount", { count: files.length })
                 : workflowBusy
-                  ? "Processing…"
+                  ? t("processing")
                   : files.length > 1
-                    ? `Upload ${files.length} PDFs`
-                    : "Upload PDF"}
+                    ? t("uploadBtnMultiple", { count: files.length })
+                    : t("uploadBtn")}
             </Button>
           </CardFooter>
         </form>
@@ -530,15 +531,15 @@ export default function Home() {
       ) : (
         <Card className="min-w-0">
           <CardHeader>
-            <CardTitle>Upload not allowed</CardTitle>
-            <CardDescription>Your account does not have the upload permission.</CardDescription>
+            <CardTitle>{t("uploadNotAllowed")}</CardTitle>
+            <CardDescription>{t("noUploadPerm")}</CardDescription>
           </CardHeader>
         </Card>
       )}
 
       <Card className="min-w-0">
         <CardHeader>
-          <CardTitle>Workflow</CardTitle>
+          <CardTitle>{t("workflow")}</CardTitle>
           <CardAction className="flex items-center gap-2">
             <Badge variant="outline">{workflowBusy ? "live" : "idle"}</Badge>
             <Popover>

@@ -16,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type DocumentResponse, listDocuments } from "@/lib/documents";
 import { useSession } from "@/components/app-shell";
+import { useLanguage } from "@/lib/i18n";
 
 function StatusBadge({ doc }: { doc: DocumentResponse }) {
   const variant =
@@ -39,6 +40,7 @@ function StatusBadge({ doc }: { doc: DocumentResponse }) {
 }
 
 export function DocumentsTable() {
+  const { t } = useLanguage();
   const canDownload = (useSession()?.permissions ?? []).includes("view_pii");
   const [docs, setDocs] = React.useState<DocumentResponse[]>([]);
   const [error, setError] = React.useState<string | null>(null);
@@ -66,19 +68,18 @@ export function DocumentsTable() {
   return (
     <Card className="border-transparent bg-transparent shadow-none ring-0">
       <CardHeader>
-        <CardTitle>Documents</CardTitle>
-        <CardDescription>Uploaded PDFs and their pipeline status, newest first.</CardDescription>
+        <CardTitle>{t("documentsTitle")}</CardTitle>
+        <CardDescription>{t("documentsDesc")}</CardDescription>
         <CardAction>
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-            <RefreshCwIcon data-icon="inline-start" />
-            Refresh
+          <Button variant="outline" size="icon" onClick={() => void load()} disabled={loading} aria-label={t("documentsRefreshBtn")}>
+            <RefreshCwIcon />
           </Button>
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {error ? (
           <Alert variant="destructive">
-            <AlertTitle>Could not load documents</AlertTitle>
+            <AlertTitle>{t("error")}</AlertTitle>
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
@@ -87,12 +88,12 @@ export function DocumentsTable() {
           <Table className="table-fixed">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[30%]">File</TableHead>
-                <TableHead className="w-[18%]">Status</TableHead>
-                <TableHead className="w-[10%]">Tokens</TableHead>
-                <TableHead className="w-[16%]">Retained until</TableHead>
-                <TableHead className="w-[18%]">ID</TableHead>
-                <TableHead className="w-[8%]">Actions</TableHead>
+                <TableHead className="w-[30%]">{t("documentsTableFile")}</TableHead>
+                <TableHead className="w-[18%]">{t("documentsTableStatus")}</TableHead>
+                <TableHead className="w-[10%]">{t("documentsTableTokens")}</TableHead>
+                <TableHead className="w-[16%]">{t("documentsTableRetained")}</TableHead>
+                <TableHead className="w-[18%]">{t("documentsTableId")}</TableHead>
+                <TableHead className="w-[8%]">{t("documentsTableActions")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -110,7 +111,7 @@ export function DocumentsTable() {
               ) : docs.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
-                    No documents yet. Use Upload to add one.
+                    {t("documentsNoDocs")}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -131,13 +132,13 @@ export function DocumentsTable() {
                           className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
                           href={`/api/documents/${encodeURIComponent(doc.id)}/download`}
                           download
-                          aria-label={`Download ${doc.original_filename ?? "PDF"}`}
-                          title="Download PDF"
+                          aria-label={`${t("documentsDownloadTitle")} ${doc.original_filename ?? "PDF"}`}
+                          title={t("documentsDownloadTitle")}
                         >
                           <DownloadIcon />
                         </a>
                       ) : (
-                        <span className="text-muted-foreground text-xs">Hidden</span>
+                        <span className="text-muted-foreground text-xs">{t("documentsHidden")}</span>
                       )}
                     </TableCell>
                   </TableRow>

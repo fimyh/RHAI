@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useLanguage } from "@/lib/i18n";
 import type { DocumentStatus } from "@/lib/documents";
 import { type WorkflowStats, getWorkflowStats, getUploadsOverTime } from "@/lib/workflow";
 import { UploadsChart, type UploadOverTime } from "@/components/chart-uploads";
@@ -48,6 +49,7 @@ function Stat({
 }
 
 export function DashboardView() {
+  const { t } = useLanguage();
   const [stats, setStats] = React.useState<WorkflowStats | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [uploads, setUploads] = React.useState<UploadOverTime[]>([]);
@@ -78,15 +80,15 @@ export function DashboardView() {
   return (
     <div className="flex w-full flex-col gap-6 px-6 pt-4 pb-10">
       <div>
-        <h1 className="font-heading text-xl font-medium">Dashboard</h1>
+        <h1 className="font-heading text-xl font-medium">{t("dashboardTitle")}</h1>
         <p className="text-sm text-muted-foreground">
-          Live snapshot of the CV ingestion pipeline.
+          {t("dashboardDesc")}
         </p>
       </div>
 
       {error ? (
         <Alert variant="destructive">
-          <AlertTitle>Could not load the dashboard</AlertTitle>
+          <AlertTitle>{t("error")}</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
@@ -94,27 +96,27 @@ export function DashboardView() {
       {stats && byStatus ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Stat
-            label="Active candidates"
+            label={t("statActiveCandidates")}
             value={stats.candidates}
-            hint="archived excluded"
+            hint={t("hintArchivedExcluded")}
             icon={UsersIcon}
           />
           <Stat
-            label="Documents"
+            label={t("statDocuments")}
             value={stats.documents.total}
-            hint={`${inProgress} in progress`}
+            hint={t("hintInProgress", { count: inProgress })}
             icon={FileTextIcon}
           />
           <Stat
-            label="Success rate"
+            label={t("statSuccessRate")}
             value={finished ? `${Math.round((byStatus.done / finished) * 100)}%` : "—"}
-            hint={finished ? `${byStatus.done} done · ${byStatus.failed} failed` : "nothing processed yet"}
+            hint={finished ? t("hintSuccessRate", { done: byStatus.done, failed: byStatus.failed }) : t("hintNothingProcessed")}
             icon={CircleCheckIcon}
           />
           <Stat
-            label="Needs attention"
+            label={t("statNeedsAttention")}
             value={byStatus.failed}
-            hint={`${byStatus.needs_ocr} not enough text`}
+            hint={t("hintNeedsAttention", { needsOcr: byStatus.needs_ocr })}
             icon={TriangleAlertIcon}
           />
         </div>
@@ -129,22 +131,51 @@ export function DashboardView() {
       {stats && byStatus ? (
         <Card size="sm">
           <CardHeader>
-            <CardTitle>Pipeline</CardTitle>
-            <CardDescription>Documents per status, archived excluded.</CardDescription>
+            <CardTitle>{t("pipelineTitle")}</CardTitle>
+            <CardDescription>{t("pipelineDesc")}</CardDescription>
           </CardHeader>
-          <CardContent className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
-            {STATUS_ORDER.map((status) => (
-              <div key={status} className="flex flex-col items-start gap-1">
-                <Badge
-                  variant={
-                    status === "failed" ? "destructive" : status === "done" ? "default" : "secondary"
-                  }
-                >
-                  {status}
-                </Badge>
-                <span className="font-heading text-lg font-medium">{byStatus[status]}</span>
-              </div>
-            ))}
+          <CardContent>
+            <div className="space-y-3">
+              {STATUS_ORDER.map((status) => {
+                const count = byStatus[status];
+                const total = stats.documents.total;
+                const percentage = total > 0 ? (count / total) * 100 : 0;
+                const isFailed = status === "failed";
+                const isDone = status === "done";
+                const isActive = status === "queued" || status === "converting" || status === "converted" || status === "extracting";
+                const isNeedsOcr = status === "needs_ocr";
+
+                let barColor = "bg-secondary";
+                let textColor = "text-foreground";
+                if (isFailed) { barColor = "bg-destructive"; textColor = "text-destructive"; }
+                else if (isDone) { barColor = "bg-primary"; textColor = "text-primary"; }
+                else if (isNeedsOcr) { barColor = "bg-amber-500"; textColor = "text-amber-600 dark:text-amber-400"; }
+                else if (isActive) { barColor = "bg-blue-500"; textColor = "text-blue-600 dark:text-blue-400"; }
+
+                const statusKey = "status" + status.charAt(0).toUpperCase() + status.slice(1) + "Short";
+
+                return (
+                  <div key={status} className="flex items-center gap-3">
+                    <Badge
+                      variant={isFailed ? "destructive" : isDone ? "default" : isNeedsOcr ? "secondary" : "outline"}
+                      className={textColor === "text-destructive" ? "text-destructive" : textColor === "text-primary" ? "text-primary" : ""}
+                      style={{ backgroundColor: isFailed ? "hsl(var(--destructive) / 0.15)" : isDone ? "hsl(var(--primary) / 0.15)" : isNeedsOcr ? "hsl(43 96% 56% / 0.15)" : isActive ? "hsl(217 91% 60% / 0.15)" : "hsl(var(--secondary) / 0.15)", color: textColor }}
+                    >
+                      {t(statusKey)}
+                    </Badge>
+                    <div className="flex-1 h-2 bg-muted rounded-full overflow-hidden">
+                      <div
+                        className={barColor}
+                        style={{ width: `${Math.max(percentage, count > 0 ? 2 : 0)}%`, height: "100%", transition: "width 0.3s ease" }}
+                      />
+                    </div>
+                    <span className="font-mono text-sm font-medium w-10 text-right" style={{ color: textColor }}>
+                      {count}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </CardContent>
         </Card>
       ) : null}
@@ -152,8 +183,8 @@ export function DashboardView() {
       {/* Uploads over time chart */}
       <Card size="sm">
         <CardHeader>
-          <CardTitle>Uploads over time</CardTitle>
-          <CardDescription>Number of documents uploaded per day (last 30 days)</CardDescription>
+          <CardTitle>{t("uploadsOverTimeTitle")}</CardTitle>
+          <CardDescription>{t("uploadsOverTimeDesc")}</CardDescription>
         </CardHeader>
         <CardContent>
           <UploadsChart uploads={uploads} />
@@ -163,13 +194,13 @@ export function DashboardView() {
       {stats && byStatus ? (
         <div className="flex flex-wrap gap-2">
           <Link href="/candidates" className={buttonVariants({ variant: "outline", size: "sm" })}>
-            Candidates
+            {t("candidates")}
           </Link>
           <Link href="/documents" className={buttonVariants({ variant: "outline", size: "sm" })}>
-            Documents
+            {t("documents")}
           </Link>
           <Link href="/workflow" className={buttonVariants({ variant: "outline", size: "sm" })}>
-            Workflow log
+            {t("workflow")}
           </Link>
         </div>
       ) : null}

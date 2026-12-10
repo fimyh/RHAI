@@ -15,25 +15,48 @@ import {
   MessageHeader,
 } from "@/components/ui/message";
 import { Spinner } from "@/components/ui/spinner";
-import { Textarea } from "@/components/ui/textarea";
-import type { CandidateFilters } from "@/lib/candidates";
+import { toast } from "@/components/ui/toast";
+import { useLanguage } from "@/lib/i18n";
+import type { CandidateFilters, CandidateListItem } from "@/lib/candidates";
 import { CandidatesTable } from "./candidates-table";
+import { PromptInput } from "./prompt-input";
+import { SearchSuggestions } from "./search-suggestions";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 const GREETING =
-  "Describe the candidate you need, then refine it: “only Rabat”, “rated 7 or more”, " +
-  "“actually, drop the rating”.";
+  "Describe the candidate you need. I'll search the database and summarize the results.";
 
-// A chat that maintains a search: every reply carries the full filter set, and the table reruns.
+interface SearchResponse {
+  reply: string;
+  filters: CandidateFilters;
+  candidates: CandidateListItem[];
+  summary: string;
+  total: number;
+}
+
+// A chat that searches the database: every turn runs the search, summarizes results, and shows them.
 export function NLSearch() {
   const router = useRouter();
   const session = useSession();
+  const { t } = useLanguage();
   const canSearch = (session?.permissions ?? []).includes("ai_search");
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+
+  function handleSuggestion(prompt: string, filters?: CandidateFilters) {
+    setDraft(prompt);
+    if (filters) setFilters(filters);
+    // Auto-submit after a tick so the form picks up the draft
+    setTimeout(() => {
+      const form = document.querySelector('form[aria-label="Search prompt"]')?.closest("form");
+      form?.requestSubmit();
+    }, 0);
+  }
   const [filters, setFilters] = useState<CandidateFilters | null>(null);
-  const [matched, setMatched] = useState<number | null>(null);
+  const [candidates, setCandidates] = useState<CandidateListItem[]>([]);
+  const [summary, setSummary] = useState<string | null>(null);
+  const [total, setTotal] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,10 +87,12 @@ export function NLSearch() {
         );
       }
       const reply = typeof data.reply === "string" ? data.reply.trim() : "";
-      setMessages([...thread, { role: "assistant", content: reply || "Search updated." }]);
+      setMessages([...thread, { role: "assistant", content: reply || "Search completed." }]);
       const next = (data.filters ?? {}) as CandidateFilters;
-      setMatched(null);
       setFilters(Object.keys(next).length ? next : null);
+      setCandidates(data.candidates ?? []);
+      setSummary(data.summary ?? null);
+      setTotal(data.total ?? null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "the assistant is unavailable");
     } finally {
@@ -129,7 +154,7 @@ export function NLSearch() {
               <Bubble variant="ghost" role="status">
                 <BubbleContent className="flex items-center gap-2 text-muted-foreground">
                   <Spinner />
-                  Thinking…
+                  Searching…
                 </BubbleContent>
               </Bubble>
             </MessageContent>
@@ -148,59 +173,86 @@ export function NLSearch() {
             </MessageContent>
           </Message>
         ) : null}
+
+        {summary && !busy && !error && (
+          <Message>
+            <MessageAvatar className="size-8 rounded-full bg-primary text-primary-foreground">
+              <SparklesIcon className="size-4" />
+            </MessageAvatar>
+            <MessageContent>
+              <MessageHeader>Summary</MessageHeader>
+              <Bubble variant="secondary">
+                <BubbleContent className="whitespace-pre-wrap text-sm">{summary}</BubbleContent>
+              </Bubble>
+            </MessageContent>
+          </Message>
+        )}
+
+        {messages.length === 0 && !busy && !error && (
+          <Message>
+            <MessageContent>
+              <SearchSuggestions onSelect={handleSuggestion} disabled={busy} />
+            </MessageContent>
+          </Message>
+        )}
       </MessageGroup>
 
-      <form onSubmit={send} className="flex flex-col gap-3">
-        <Textarea
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              if (draft.trim()) event.currentTarget.form?.requestSubmit();
-            }
-          }}
-          rows={3}
-          placeholder="e.g. QA engineers in Casablanca with ISTQB and Python, rated 7 or more"
-          aria-label="Message"
-        />
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs text-muted-foreground">
-            Enter to send, Shift+Enter for a new line.
-          </p>
-          <Button type="submit" disabled={busy || !draft.trim()}>
-            {busy ? <Spinner /> : <SparklesIcon />}
-            Send
-          </Button>
-        </div>
-      </form>
+      <PromptInput
+        value={draft}
+        onChange={setDraft}
+        onSubmit={send}
+        busy={busy}
+        placeholder="e.g. QA engineers in Casablanca with ISTQB and Python, rated 7 or more"
+      />
 
-      {filters ? (
+      {(filters || candidates.length > 0) && (
         <div className="flex flex-wrap items-start gap-3">
-          <details className="text-xs">
-            <summary className="cursor-pointer text-muted-foreground select-none">
-              Filters · {Object.keys(filters).length}
-            </summary>
-            <ul className="mt-2 flex flex-wrap gap-1.5">
-              {Object.entries(filters).map(([key, value]) => (
-                <li key={key}>
-                  <Badge variant="outline">
-                    {key.replaceAll("_", " ")}:{" "}
-                    {Array.isArray(value) ? value.join(", ") : String(value)}
-                  </Badge>
-                </li>
-              ))}
-            </ul>
-          </details>
-          {matched != null ? (
+          {filters && (
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground select-none">
+                Filters · {Object.keys(filters).length}
+              </summary>
+              <ul className="mt-2 flex flex-wrap gap-1.5">
+                {Object.entries(filters).map(([key, value]) => (
+                  <li key={key}>
+                    <Badge variant="outline">
+                      {key.replaceAll("_", " ")}:{" "}
+                      {Array.isArray(value) ? value.join(", ") : String(value)}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {total != null && (
             <Badge variant="outline" aria-live="polite">
-              {matched} matching
+              {total} matching total
             </Badge>
-          ) : null}
+          )}
         </div>
-      ) : null}
+      )}
 
-      {filters ? <CandidatesTable filters={filters} onTotal={setMatched} /> : null}
+      {candidates.length > 0 && (
+        <div className="border-t pt-4">
+          <h3 className="text-sm font-medium mb-3">
+            Results ({candidates.length} shown, {total ?? "?"} total)
+          </h3>
+          <CandidatesTable
+            initialCandidates={candidates}
+            initialTotal={total ?? candidates.length}
+            filters={filters ?? undefined}
+            onFavoriteChange={(documentId, favorite) => {
+              const candidate = candidates.find((c) => c.document_id === documentId);
+              const name = candidate?.full_name ?? "Candidate";
+              toast.add({
+                title: favorite ? t("addedToFavorites") : t("removedFromFavorites"),
+                description: name,
+                type: "success",
+              });
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

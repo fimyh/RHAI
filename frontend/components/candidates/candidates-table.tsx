@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSession } from "@/components/app-shell";
+import { useLanguage } from "@/lib/i18n";
 import {
   columnVisibilityFeature,
   createColumnHelper,
@@ -12,6 +13,12 @@ import {
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
+
+type TableMeta = {
+  onChanged: () => void;
+  archivedOnly: boolean;
+  toggleFavorite: (documentId: string) => Promise<void>;
+};
 import {
   ArchiveIcon,
   BookmarkCheckIcon,
@@ -83,7 +90,7 @@ const COLUMN_WIDTHS: Record<string, string> = {
 };
 const features = tableFeatures({
   columnVisibilityFeature,
-  tableMeta: metaHelper<{ onChanged: () => void; archivedOnly: boolean }>(),
+  tableMeta: metaHelper<TableMeta>(),
 });
 
 const columnHelper = createColumnHelper<typeof features, CandidateListItem>();
@@ -135,6 +142,7 @@ function ProfileDetails({
   onEditingChange: (editing: boolean) => void;
   onSaved: () => void;
 }) {
+  const { t } = useLanguage();
   const [profile, setProfile] = React.useState<CandidateProfile | null>(null);
   const [draft, setDraft] = React.useState<CandidateProfile | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -269,23 +277,23 @@ function ProfileDetails({
               />
             </div>
             <label className="flex flex-col gap-1 text-sm">
-              <span className="text-muted-foreground text-xs">Summary</span>
+              <span className="text-muted-foreground text-xs">{t("summary")}</span>
               <Textarea value={draft.summary ?? ""} onChange={(event) => updateDraft({ summary: event.target.value })} />
             </label>
             <label className="flex flex-col gap-1 text-sm">
-              <span className="text-muted-foreground text-xs">Skills (one per line)</span>
+              <span className="text-muted-foreground text-xs">{t("skills")} ({t("onePerLine") || "one per line"})</span>
               <Textarea value={asLines(draft.skills)} onChange={(event) => updateDraft({ skills: fromLines(event.target.value) })} />
             </label>
             <section className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Work experience</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("experience")}</h3>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => updateDraft({ work_experience: [...draft.work_experience, { job_title: null, company: null, location: null, start_date: null, end_date: null, is_current: false, responsibilities: [] }] })}
                 >
                   <PlusIcon data-icon="inline-start" />
-                  Add
+                  {t("add")}
                 </Button>
               </div>
               {draft.work_experience.map((job, index) => (
@@ -306,11 +314,11 @@ function ProfileDetails({
                     <TextField label="City" value={job.location?.city} onChange={(v) => setExperience(index, { location: { city: v, country: job.location?.country ?? null } })} />
                     <TextField label="Country" value={job.location?.country} onChange={(v) => setExperience(index, { location: { city: job.location?.city ?? null, country: v } })} />
                     <label className="flex flex-col gap-1 text-sm">
-                      <span className="text-muted-foreground text-xs">Start</span>
+                      <span className="text-muted-foreground text-xs">{t("start")}</span>
                       <Input type="date" value={dateInput(job.start_date)} onChange={(event) => setExperience(index, { start_date: event.target.value })} />
                     </label>
                     <label className="flex flex-col gap-1 text-sm">
-                      <span className="text-muted-foreground text-xs">End</span>
+                      <span className="text-muted-foreground text-xs">{t("end")}</span>
                       <Input type="date" value={dateInput(job.end_date)} onChange={(event) => setExperience(index, { end_date: event.target.value })} />
                     </label>
                   </div>
@@ -319,10 +327,10 @@ function ProfileDetails({
                       checked={job.is_current}
                       onCheckedChange={(checked) => setExperience(index, { is_current: checked === true })}
                     />
-                    Current position
+                    {t("currentPosition") || "Current position"}
                   </label>
                   <label className="flex flex-col gap-1 text-sm">
-                    <span className="text-muted-foreground text-xs">Responsibilities (one per line)</span>
+                    <span className="text-muted-foreground text-xs">{t("responsibilities")} ({t("onePerLine") || "one per line"})</span>
                     <Textarea value={asLines(job.responsibilities)} onChange={(event) => setExperience(index, { responsibilities: fromLines(event.target.value) })} />
                   </label>
                 </div>
@@ -330,14 +338,14 @@ function ProfileDetails({
             </section>
             <section className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Education</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("education")}</h3>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => updateDraft({ education: [...draft.education, { institution: null, degree: null, field: null, start_date: null, end_date: null }] })}
                 >
                   <PlusIcon data-icon="inline-start" />
-                  Add
+                  {t("add")}
                 </Button>
               </div>
               {draft.education.map((entry, index) => (
@@ -371,10 +379,10 @@ function ProfileDetails({
             {saveError ? <p className="text-sm text-destructive">{saveError}</p> : null}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => { setDraft(profile); setSaveError(null); onEditingChange(false); }} disabled={saving}>
-                Cancel
+                {t("cancel")}
               </Button>
               <Button onClick={() => void save()} disabled={saving}>
-                {saving ? "Saving…" : "Save profile"}
+                {saving ? (t("saving") || "Saving…") : (t("saveProfile") || "Save profile")}
               </Button>
             </div>
           </div>
@@ -382,11 +390,11 @@ function ProfileDetails({
         {profile && !editing ? (
           <>
             <section className="flex flex-col gap-1">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Contact</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("contact")}</h3>
               <p className="text-sm">
                 <span
                   className={canSeePii ? undefined : "select-none blur-[3px]"}
-                  title={canSeePii ? undefined : "Hidden for guests"}
+                  title={canSeePii ? undefined : (t("hiddenForGuests") || "Hidden for guests")}
                 >
                   {display(profile.contact.email)}
                 </span>{" "}
@@ -396,7 +404,7 @@ function ProfileDetails({
 
             {profile.summary?.trim() ? (
               <section className="flex flex-col gap-1">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Summary</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("summary")}</h3>
                 <div className="flex flex-col gap-2 text-sm">
                   {cleanSummary(profile.summary).split("\n").filter(Boolean).map((para, index) => (
                     <p key={index} className="text-sm leading-relaxed">
@@ -408,17 +416,17 @@ function ProfileDetails({
             ) : null}
 
             <section className="flex flex-col gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Experience</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("experience")}</h3>
               {profile.work_experience.length ? (
                 profile.work_experience.map((job, index) => (
                   <div key={`${job.company ?? "job"}-${index}`} className="rounded-md border p-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{display(job.job_title)}</span>
-                      <span className="text-muted-foreground">at {display(job.company)}</span>
-                      {job.is_current ? <Badge variant="secondary">Current</Badge> : null}
+                      <span className="text-muted-foreground">{t("at") || "at"} {display(job.company)}</span>
+                      {job.is_current ? <Badge variant="secondary">{t("current") || "Current"}</Badge> : null}
                     </div>
                     <p className="text-muted-foreground mt-1 text-xs">
-                      {[job.start_date, job.end_date ?? "Present"].filter(Boolean).join(" – ")} · {place(job.location)}
+                      {[job.start_date, job.end_date ?? (t("present") || "Present")].filter(Boolean).join(" – ")} · {place(job.location)}
                     </p>
                     {job.responsibilities.length ? (
                       <ul className="mt-2 list-disc pl-4 text-sm">
@@ -430,12 +438,12 @@ function ProfileDetails({
                   </div>
                 ))
               ) : (
-                <p className="text-muted-foreground text-sm">No experience extracted.</p>
+                <p className="text-muted-foreground text-sm">{t("noExperience") || "No experience extracted."}</p>
               )}
             </section>
 
             <section className="flex flex-col gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Skills</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("skills")}</h3>
               <div className="flex flex-wrap gap-1">
                 {profile.skills.length ? (
                   profile.skills.map((skill) => <Badge key={skill} variant="secondary">{skill}</Badge>)
@@ -447,7 +455,7 @@ function ProfileDetails({
 
             {profile.quality ? (
               <section className="flex flex-col gap-1">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">AI quality</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("aiQuality") || "AI quality"}</h3>
                 {profile.quality.score != null ? (
                   <Badge variant="outline" className={scoreBadgeClass(profile.quality.score)}>
                     {profile.quality.score}/10
@@ -455,17 +463,17 @@ function ProfileDetails({
                 ) : null}
                 {profile.quality.verdict ? <p className="text-sm">{profile.quality.verdict}</p> : null}
                 {profile.quality.gaps?.length ? (
-                  <p className="text-muted-foreground text-xs">Gaps: {profile.quality.gaps.join("; ")}</p>
+                  <p className="text-muted-foreground text-xs">{t("gaps") || "Gaps"}: {profile.quality.gaps.join("; ")}</p>
                 ) : null}
                 {profile.quality.flags?.length ? (
-                  <p className="text-muted-foreground text-xs">Flags: {profile.quality.flags.join("; ")}</p>
+                  <p className="text-muted-foreground text-xs">{t("flags") || "Flags"}: {profile.quality.flags.join("; ")}</p>
                 ) : null}
               </section>
             ) : null}
 
             {profile.education.length ? (
               <section className="flex flex-col gap-1">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Education</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("education")}</h3>
                 {profile.education.map((entry, index) => (
                   <p key={`${entry.institution ?? "school"}-${index}`} className="text-sm">
                     {display(entry.degree)} · {display(entry.institution)}
@@ -476,7 +484,7 @@ function ProfileDetails({
 
             {profile.certifications.length ? (
               <section className="flex flex-col gap-1">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Certifications</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("certifications")}</h3>
                 {profile.certifications.map((entry, index) => (
                   <p key={`${entry.name ?? "cert"}-${index}`} className="text-sm">{display(entry.name)}</p>
                 ))}
@@ -485,7 +493,7 @@ function ProfileDetails({
 
             {profile.languages.length ? (
               <section className="flex flex-col gap-1">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Languages</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("languages")}</h3>
                 {profile.languages.map((entry, index) => (
                   <p key={`${entry.language ?? "lang"}-${index}`} className="text-sm">
                     {display(entry.language)} · {display(entry.level)}
@@ -495,12 +503,12 @@ function ProfileDetails({
             ) : null}
 
             <section className="flex flex-col gap-1">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Extraction</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("extraction")}</h3>
               <p className="text-sm">
                 {display(profile.metadata.extraction_model)} · {display(profile.metadata.prompt_version)}
               </p>
               <p className="text-muted-foreground text-xs">
-                source {display(profile.metadata.source_language)} / extracted {display(profile.metadata.extracted_language)} · {display(profile.metadata.schema_version)}
+                {t("source") || "source"} {display(profile.metadata.source_language)} / {t("extracted") || "extracted"} {display(profile.metadata.extracted_language)} · {display(profile.metadata.schema_version)}
               </p>
             </section>
           </>
@@ -520,6 +528,7 @@ function CandidateActions({
   onChanged: () => void;
 }) {
   const router = useRouter();
+  const { t } = useLanguage();
   const canEdit = (useSession()?.permissions ?? []).includes("edit");
   const [open, setOpen] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
@@ -570,13 +579,13 @@ function CandidateActions({
           if (!next) setEditing(false);
         }}
       >
-        <ButtonGroup aria-label="Candidate actions">
+        <ButtonGroup aria-label={t("actions") || "Candidate actions"}>
           <Button
             variant="outline"
             size="icon-sm"
             className="cursor-pointer"
-            aria-label="View details"
-            title="View details"
+            aria-label={t("view") || "View details"}
+            title={t("view") || "View details"}
             onClick={() => {
               setEditing(false);
               setOpen(true);
@@ -592,7 +601,7 @@ function CandidateActions({
                     variant="outline"
                     size="icon-sm"
                     className="cursor-pointer"
-                    aria-label="More actions"
+                    aria-label={t("moreActions") || "More actions"}
                   />
                 }
               >
@@ -602,7 +611,7 @@ function CandidateActions({
                 <DropdownMenuGroup>
                   <DropdownMenuItem onClick={() => router.push(`/candidates/${documentId}`)}>
                     <FileTextIcon />
-                    Open details page
+                    {t("openDetails") || "Open details page"}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => void toggleFavorite()}
@@ -610,7 +619,7 @@ function CandidateActions({
                     aria-pressed={saved}
                   >
                     {saved ? <BookmarkCheckIcon /> : <BookmarkIcon />}
-                    {saved ? "Remove from favorites" : "Add to favorites"}
+                    {saved ? (t("removeFromFavorites") || "Remove from favorites") : (t("addToFavorites") || "Add to favorites")}
                   </DropdownMenuItem>
                   {error ? <DropdownMenuItem disabled>{error}</DropdownMenuItem> : null}
                   <DropdownMenuItem
@@ -620,7 +629,7 @@ function CandidateActions({
                     }}
                   >
                     <PencilIcon />
-                    Edit profile
+                    {t("editProfile") || "Edit profile"}
                   </DropdownMenuItem>
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
@@ -633,7 +642,7 @@ function CandidateActions({
                   }}
                 >
                   <Trash2Icon />
-                  Delete profile
+                  {t("deleteProfile") || "Delete profile"}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -649,17 +658,16 @@ function CandidateActions({
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete candidate?</DialogTitle>
+            <DialogTitle>{t("deleteCandidate") || "Delete candidate?"}</DialogTitle>
             <DialogDescription>
-              The candidate will be archived and its PDF and markdown moved to <code>archive/</code>.
-              This cannot be undone from the UI.
+              {t("deleteConfirm") || "The candidate will be archived and its PDF and markdown moved to <code>archive/</code>. This cannot be undone from the UI."}
             </DialogDescription>
           </DialogHeader>
           {deleteError ? <p className="text-sm text-destructive">{deleteError}</p> : null}
           <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+            <DialogClose render={<Button variant="outline" />}>{t("cancel")}</DialogClose>
             <Button variant="destructive" onClick={() => void remove()} disabled={deleting}>
-              {deleting ? "Deleting…" : "Delete"}
+              {deleting ? (t("deleting") || "Deleting…") : t("delete")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -667,31 +675,65 @@ function CandidateActions({
     </>
   );
 }
+export function CandidatesTable({
+  favoritesOnly = false,
+  archivedOnly = false,
+  filters,
+  onTotal,
+  onFavoriteChange,
+  initialCandidates,
+  initialTotal,
+}: {
+  favoritesOnly?: boolean;
+  archivedOnly?: boolean;
+  filters?: CandidateFilters;
+  onTotal?: (total: number) => void;
+  onFavoriteChange?: (documentId: string, favorite: boolean) => void;
+  initialCandidates?: CandidateListItem[];
+  initialTotal?: number;
+}) {
+  const { t } = useLanguage();
 
-const columns = columnHelper.columns([
-  columnHelper.accessor("full_name", {
-    header: "Name",
+  const columns = React.useMemo(
+    () =>
+      columnHelper.columns([
+        columnHelper.accessor("full_name", {
+          header: t("name"),
     cell: ({ row, table }) => {
       const name = display(row.original.full_name);
+      const docId = row.original.document_id;
+      const isFav = row.original.favorite ?? false;
+      // Access the toggle from table options meta (set by CandidatesTable)
+      const meta = table.options.meta as TableMeta | undefined;
+      const toggleFavorite = meta?.toggleFavorite;
+
       return (
         <span className="inline-flex items-center gap-1">
           {name === "—" || table.options.meta?.archivedOnly ? (
             <span className="font-medium">{name}</span>
           ) : (
             <Link
-              href={`/candidates/${row.original.document_id}`}
+              href={`/candidates/${docId}`}
               className="font-medium underline-offset-4 hover:underline"
             >
               {name}
             </Link>
           )}
-          {row.original.favorite ? (
+          <button
+            onClick={() => toggleFavorite?.(docId)}
+            className={`size-7 shrink-0 rounded hover:bg-accent transition-colors ${
+              isFav ? "text-[#FFC85C]" : "text-muted-foreground/50 hover:text-[#FFC85C]"
+            }`}
+            aria-label={isFav ? "Remove from favorites" : "Add to favorites"}
+            aria-pressed={isFav}
+            title={isFav ? "Remove from favorites" : "Add to favorites"}
+          >
             <UserStarIcon
-              className="size-3.5 shrink-0 text-[#FFC85C]"
+              className={`size-4 ${isFav ? "fill-current" : ""}`}
               role="img"
-              aria-label="Favorite candidate"
+              aria-hidden="true"
             />
-          ) : null}
+          </button>
           {row.original.duplicate_of ? (
             <Badge
               variant="outline"
@@ -775,13 +817,11 @@ const columns = columnHelper.columns([
     },
   }),
   columnHelper.accessor("extraction_model", {
-    header: "Extraction",
+    header: t("extraction"),
     enableHiding: false,
     cell: ({ row }) => {
       const ocr = row.original.converter === "rapidocr";
-      const label = ocr
-        ? "Text recovered by local OCR from a scan"
-        : "Text read from the PDF text layer";
+      const label = ocr ? t("extractionOcr") : t("extractionText");
       return (
         <span title={label}>
           {ocr ? (
@@ -795,10 +835,10 @@ const columns = columnHelper.columns([
   }),
   columnHelper.display({
     id: "profile",
-    header: "Actions",
+    header: t("actions"),
     cell: ({ row, table }) =>
       table.options.meta?.archivedOnly ? (
-        <ArchiveIcon className="size-4 text-orange-500" role="img" aria-label="Archived candidate" />
+        <ArchiveIcon className="size-4 text-orange-500" role="img" aria-label={t("archivedCandidate")} />
       ) : (
         <CandidateActions
           documentId={row.original.document_id}
@@ -807,26 +847,14 @@ const columns = columnHelper.columns([
         />
       ),
   }),
-]);
+]), [t]);
 
-export function CandidatesTable({
-  favoritesOnly = false,
-  archivedOnly = false,
-  filters,
-  onTotal,
-}: {
-  favoritesOnly?: boolean;
-  archivedOnly?: boolean;
-  filters?: CandidateFilters;
-  // Lets the filter section above show the match count without a second request.
-  onTotal?: (total: number) => void;
-}) {
   const router = useRouter();
   const canViewArchived = (useSession()?.permissions ?? []).includes("view_archived");
-  const [data, setData] = React.useState<CandidateListItem[]>([]);
-  const [total, setTotal] = React.useState(0);
+  const [data, setData] = React.useState<CandidateListItem[]>(initialCandidates ?? []);
+  const [total, setTotal] = React.useState(initialTotal ?? 0);
   const [error, setError] = React.useState<string | null>(null);
-  const [loading, setLoading] = React.useState(true);
+  const [loading, setLoading] = React.useState(!initialCandidates);
   const [filter, setFilter] = React.useState("");
   const [query, setQuery] = React.useState("");
   const [page, setPage] = React.useState(1);
@@ -841,6 +869,10 @@ export function CandidatesTable({
 
   const load = React.useCallback(
     async (signal?: AbortSignal) => {
+      // If initial data was provided, don't load again unless user interacts
+      if (initialCandidates && !query && !filter && page === 1) {
+        return;
+      }
       setLoading(true);
       setError(null);
       try {
@@ -863,25 +895,48 @@ export function CandidatesTable({
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [query, page, favoritesOnly, archivedOnly, filters, onTotal],
+    [query, page, favoritesOnly, archivedOnly, filters, onTotal, initialCandidates],
   );
+
+  // Toggle favorite - updates local state and calls API
+  const toggleFavorite = React.useCallback(async (documentId: string) => {
+    const candidate = data.find((c) => c.document_id === documentId);
+    if (!candidate) return;
+    const next = !candidate.favorite;
+    // Optimistic update
+    setData((prev) =>
+      prev.map((c) => (c.document_id === documentId ? { ...c, favorite: next } : c))
+    );
+    try {
+      await setCandidateFavorite(documentId, next);
+      onFavoriteChange?.(documentId, next);
+    } catch (cause) {
+      // Revert on error
+      setData((prev) =>
+        prev.map((c) => (c.document_id === documentId ? { ...c, favorite: !next } : c))
+      );
+    }
+  }, [data, onFavoriteChange]);
 
   React.useEffect(() => {
     if (archivedOnly && !canViewArchived) {
       router.replace("/dashboard");
       return;
     }
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load, archivedOnly, canViewArchived, router]);
+    // Only auto-load if no initial data provided
+    if (!initialCandidates) {
+      const controller = new AbortController();
+      void load(controller.signal);
+      return () => controller.abort();
+    }
+  }, [load, archivedOnly, canViewArchived, router, initialCandidates]);
 
   const table = useTable({
     features,
     data,
     columns,
     getRowId: (row: CandidateListItem) => row.id,
-    meta: { onChanged: () => void load(), archivedOnly },
+    meta: { onChanged: () => void load(), archivedOnly, toggleFavorite },
   });
 
   const rows = table.getRowModel().rows;
@@ -903,17 +958,16 @@ export function CandidatesTable({
         </CardTitle>
         <CardDescription>
           {archivedOnly ? (
-            "Soft-removed candidates kept in Mongo; their files are in archive/. Read-only."
+            t("tableDescArchived")
           ) : favoritesOnly ? (
-            "Candidates marked as favorites in the candidates collection."
+            t("tableDescFav")
           ) : (
-            "Every processed CV, one row per person. Open a profile for contact details, work history, skills, languages and the AI quality read."
+            t("tableDescAll")
           )}
         </CardDescription>
         <CardAction>
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-            <RefreshCwIcon data-icon="inline-start" />
-            Refresh
+          <Button variant="outline" size="icon" onClick={() => void load()} disabled={loading} aria-label={t("refresh")}>
+            <RefreshCwIcon />
           </Button>
         </CardAction>
       </CardHeader>

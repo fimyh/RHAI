@@ -109,3 +109,52 @@ async def chat_search(messages: list[dict], filters: dict) -> tuple[str, dict]:
         reply.strip()[:400] if isinstance(reply, str) else "",
         clean_filters(raw.get("filters") if isinstance(raw, dict) else None),
     )
+
+
+SUMMARIZE_SYSTEM_PROMPT = """You are a recruiting search assistant. The user asked a question and
+we found matching candidates. Summarize the results in 3-5 short bullet points.
+
+Rules:
+- Group by what matters: location, skills, experience level, rating, quality.
+- Mention counts: "3 candidates in Casablanca", "5 with Python + Django".
+- Highlight standout profiles: highest rating, most skills, etc.
+- Keep it concise — the recruiter scans this to decide next steps.
+- Never invent candidates or details not in the data.
+- Reply with one JSON object only: {"summary": string}. No commentary outside it."""
+
+
+async def summarize_results(
+    candidates: list[dict], query: str, filters: dict
+) -> str:
+    """Summarize search results for the recruiter."""
+    if not candidates:
+        return "No candidates matched your criteria."
+    # Build a compact representation for the LLM
+    items = []
+    for c in candidates[:20]:  # cap at 20 for token budget
+        items.append({
+            "name": c.get("full_name"),
+            "city": c.get("city"),
+            "country": c.get("country"),
+            "skills": c.get("skills", [])[:8],
+            "experiences": [
+                {"title": e.get("title"), "company": e.get("company")}
+                for e in c.get("experiences", [])[:2]
+            ],
+            "rating": c.get("rh_rating"),
+            "quality": c.get("quality", {}).get("score") if c.get("quality") else None,
+        })
+    user_prompt = f"""Query: {query}
+Filters applied: {json.dumps(filters, ensure_ascii=False)}
+Candidates found: {len(candidates)}
+Candidate details:
+{json.dumps(items, ensure_ascii=False)}"""
+    client = LLMJSONClient()
+    try:
+        raw = await client.complete_json(
+            SUMMARIZE_SYSTEM_PROMPT, user_prompt, max_tokens=600
+        )
+    finally:
+        await client.aclose()
+    summary = raw.get("summary") if isinstance(raw, dict) else None
+    return summary.strip()[:800] if isinstance(summary, str) else f"Found {len(candidates)} candidates."

@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
+import { useLanguage } from "@/lib/i18n";
 import {
   type Permission,
   type Role,
@@ -123,6 +124,7 @@ function PermissionChecks({
 export function UsersView() {
   const router = useRouter();
   const session = useSession();
+  const { t } = useLanguage();
   const canManage = (session?.permissions ?? []).includes("manage_users");
 
   const [tab, setTab] = React.useState("users");
@@ -312,32 +314,30 @@ export function UsersView() {
 
   if (!session || !canManage) {
     return (
-      <div className="px-6 pt-4 text-sm text-muted-foreground">Admins only. Redirecting…</div>
+      <div className="px-6 pt-4 text-sm text-muted-foreground">{t("usersAdminsOnly")}</div>
     );
   }
 
   return (
     <Card className="w-full border-transparent bg-transparent shadow-none ring-0">
       <CardHeader>
-        <CardTitle>Users &amp; roles</CardTitle>
+        <CardTitle>{t("usersTitle")}</CardTitle>
         <CardDescription>
-          Who can sign in and what they may do. Role and permission changes apply at the next
-          sign-in.
+          {t("usersDesc")}
         </CardDescription>
         <CardAction className="flex gap-1">
-          <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
-            <RefreshCwIcon data-icon="inline-start" />
-            Refresh
+          <Button variant="ghost" size="icon" onClick={() => void load()} disabled={loading} aria-label={t("usersRefreshBtn")}>
+            <RefreshCwIcon />
           </Button>
           {tab === "roles" ? (
             <Button size="sm" onClick={() => setCreateRoleOpen(true)} disabled={pending !== null}>
               <PlusIcon data-icon="inline-start" />
-              Add role
+              {t("usersAddRoleBtn")}
             </Button>
           ) : (
             <Button size="sm" onClick={() => setCreateUserOpen(true)} disabled={pending !== null}>
               <PlusIcon data-icon="inline-start" />
-              Add user
+              {t("usersAddUserBtn")}
             </Button>
           )}
         </CardAction>
@@ -345,15 +345,15 @@ export function UsersView() {
       <CardContent className="flex flex-col gap-4">
         {error ? (
           <Alert variant="destructive">
-            <AlertTitle>User request failed</AlertTitle>
+            <AlertTitle>{t("usersErrorUserFailed")}</AlertTitle>
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
 
         <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
           <TabsList>
-            <TabsTrigger value="users">Users</TabsTrigger>
-            <TabsTrigger value="roles">Roles &amp; permissions</TabsTrigger>
+            <TabsTrigger value="users">{t("usersTabUsers")}</TabsTrigger>
+            <TabsTrigger value="roles">{t("usersTabRoles")}</TabsTrigger>
           </TabsList>
 
           <TabsContent value="users" className="pt-3">
@@ -361,10 +361,10 @@ export function UsersView() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[34%]">Username</TableHead>
-                    <TableHead className="w-[20%]">Role</TableHead>
-                    <TableHead className="w-[22%]">Created</TableHead>
-                    <TableHead className="w-[24%]">Actions</TableHead>
+                    <TableHead className="w-[34%]">{t("usersTableUsername")}</TableHead>
+                    <TableHead className="w-[20%]">{t("usersTableRole")}</TableHead>
+                    <TableHead className="w-[22%]">{t("usersTableCreated")}</TableHead>
+                    <TableHead className="w-[24%]">{t("usersTableActions")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -381,7 +381,7 @@ export function UsersView() {
                   ) : users.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={4} className="h-24 text-center text-muted-foreground">
-                        No users yet.
+                        {t("usersNoUsers")}
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -391,7 +391,7 @@ export function UsersView() {
                           <span className="flex items-center gap-2">
                             {user.username}
                             {user.username === session.username ? (
-                              <Badge variant="outline">you</Badge>
+                              <Badge variant="outline">{t("usersYouBadge")}</Badge>
                             ) : null}
                           </span>
                         </TableCell>
@@ -411,8 +411,8 @@ export function UsersView() {
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              aria-label={`Reset password for ${user.username}`}
-                              title="Reset password"
+                              aria-label={t("usersResetPasswordTitle", { username: user.username })}
+                              title={t("usersResetPasswordTitle", { username: user.username })}
                               disabled={pending !== null}
                               onClick={() => {
                                 setResetTarget(user);
@@ -424,11 +424,11 @@ export function UsersView() {
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              aria-label={`Delete ${user.username}`}
+                              aria-label={t("usersDeleteUserTitle", { username: user.username })}
                               title={
                                 user.username === session.username
-                                  ? "You cannot delete your own account"
-                                  : "Delete user"
+                                  ? t("usersCannotDeleteSelf")
+                                  : t("usersDeleteUserTitle", { username: user.username })
                               }
                               disabled={pending !== null || user.username === session.username}
                               onClick={() => setDeleteUserTarget(user)}
@@ -450,9 +450,9 @@ export function UsersView() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[16%]">Role</TableHead>
-                    <TableHead>Permissions</TableHead>
-                    <TableHead className="w-[8%]">Actions</TableHead>
+                    <TableHead className="w-[16%]">{t("usersRolesTableRole")}</TableHead>
+                    <TableHead>{t("usersRolesTablePermissions")}</TableHead>
+                    <TableHead className="w-[8%]">{t("usersRolesTableActions")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -472,7 +472,7 @@ export function UsersView() {
                         <TableCell className="align-top font-medium">
                           <span className="flex items-center gap-2">
                             {role.name}
-                            {role.builtin ? <Badge variant="outline">built-in</Badge> : null}
+                            {role.builtin ? <Badge variant="outline">{t("usersBuiltinBadge")}</Badge> : null}
                           </span>
                         </TableCell>
                         <TableCell>
@@ -489,11 +489,11 @@ export function UsersView() {
                           <Button
                             variant="ghost"
                             size="icon-sm"
-                            aria-label={`Delete role ${role.name}`}
+                            aria-label={t("usersDeleteRoleTitle", { name: role.name })}
                             title={
                               role.builtin
-                                ? "Built-in roles cannot be deleted"
-                                : "Delete role"
+                                ? t("usersBuiltinCannotDelete")
+                                : t("usersDeleteRoleTitle", { name: role.name })
                             }
                             disabled={pending !== null || role.builtin}
                             onClick={() => setDeleteRoleTarget(role)}
@@ -520,12 +520,12 @@ export function UsersView() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add user</DialogTitle>
-            <DialogDescription>Creates a login. The password must be at least 8 characters.</DialogDescription>
+            <DialogTitle>{t("usersCreateTitle")}</DialogTitle>
+            <DialogDescription>{t("usersCreateDesc")}</DialogDescription>
           </DialogHeader>
           <form onSubmit={submitCreateUser} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="new-username">Username</Label>
+              <Label htmlFor="new-username">{t("usersUsernameLabel")}</Label>
               <Input
                 id="new-username"
                 autoComplete="off"
@@ -537,7 +537,7 @@ export function UsersView() {
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="new-password">Password</Label>
+              <Label htmlFor="new-password">{t("usersPasswordLabel")}</Label>
               <Input
                 id="new-password"
                 type="password"
@@ -551,7 +551,7 @@ export function UsersView() {
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label>Role</Label>
+              <Label>{t("usersRoleLabel")}</Label>
               <RoleSelect
                 value={createForm.role}
                 roles={roleNames}
@@ -561,7 +561,7 @@ export function UsersView() {
             {createError ? <p className="text-sm text-destructive">{createError}</p> : null}
             <DialogFooter>
               <Button type="submit" disabled={pending === "create"}>
-                {pending === "create" ? "Creating…" : "Create user"}
+                {pending === "create" ? t("usersCreating") : t("usersCreateBtn")}
               </Button>
             </DialogFooter>
           </form>
@@ -579,14 +579,14 @@ export function UsersView() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Reset password</DialogTitle>
+            <DialogTitle>{t("usersResetPasswordTitle")}</DialogTitle>
             <DialogDescription>
-              Set a new password for {resetTarget?.username}. Their current sessions stay valid.
+              {t("usersResetPasswordDesc", { username: resetTarget?.username ?? "" })}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={submitReset} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="reset-password">New password</Label>
+              <Label htmlFor="reset-password">{t("usersNewPasswordLabel")}</Label>
               <Input
                 id="reset-password"
                 type="password"
@@ -600,7 +600,7 @@ export function UsersView() {
             </div>
             <DialogFooter>
               <Button type="submit" disabled={pending === resetTarget?.username}>
-                {pending === resetTarget?.username ? "Saving…" : "Reset password"}
+                {pending === resetTarget?.username ? t("usersSaving") : t("usersResetBtn")}
               </Button>
             </DialogFooter>
           </form>
@@ -615,10 +615,9 @@ export function UsersView() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete {deleteUserTarget?.username}?</DialogTitle>
+            <DialogTitle>{t("usersDeleteTitle", { username: deleteUserTarget?.username ?? "" })}</DialogTitle>
             <DialogDescription>
-              They can no longer sign in. Their existing session token stays valid until it expires
-              or AUTH_SECRET rotates.
+              {t("usersDeleteDesc")}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -627,14 +626,14 @@ export function UsersView() {
               onClick={() => setDeleteUserTarget(null)}
               disabled={pending !== null}
             >
-              Cancel
+              {t("usersCancelBtn")}
             </Button>
             <Button
               variant="destructive"
               onClick={() => void confirmDeleteUser()}
               disabled={pending !== null}
             >
-              {pending === deleteUserTarget?.username ? "Deleting…" : "Delete user"}
+              {pending === deleteUserTarget?.username ? t("usersDeleting") : t("usersDeleteBtn")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -649,14 +648,14 @@ export function UsersView() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add role</DialogTitle>
+            <DialogTitle>{t("usersCreateRoleTitle")}</DialogTitle>
             <DialogDescription>
-              A named set of permissions. Lowercase letters, digits, “-” and “_”.
+              {t("usersCreateRoleDesc")}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={submitCreateRole} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="role-name">Name</Label>
+              <Label htmlFor="role-name">{t("usersRoleNameLabel")}</Label>
               <Input
                 id="role-name"
                 autoComplete="off"
@@ -668,7 +667,7 @@ export function UsersView() {
               />
             </div>
             <div className="flex flex-col gap-2">
-              <Label>Permissions</Label>
+              <Label>{t("usersRolePermissionsLabel")}</Label>
               <PermissionChecks
                 value={roleForm.permissions}
                 onChange={(permission, checked) =>
@@ -686,7 +685,7 @@ export function UsersView() {
             {roleError ? <p className="text-sm text-destructive">{roleError}</p> : null}
             <DialogFooter>
               <Button type="submit" disabled={pending === "create-role"}>
-                {pending === "create-role" ? "Creating…" : "Create role"}
+                {pending === "create-role" ? t("usersCreating") : t("usersCreateRoleBtn")}
               </Button>
             </DialogFooter>
           </form>
@@ -701,10 +700,9 @@ export function UsersView() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete the {deleteRoleTarget?.name} role?</DialogTitle>
+            <DialogTitle>{t("usersDeleteRoleTitle", { name: deleteRoleTarget?.name ?? "" })}</DialogTitle>
             <DialogDescription>
-              Users still holding it keep their current token until it expires, then can no longer
-              sign in with it. A role assigned to a user cannot be deleted.
+              {t("usersDeleteRoleDesc")}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -713,14 +711,14 @@ export function UsersView() {
               onClick={() => setDeleteRoleTarget(null)}
               disabled={pending !== null}
             >
-              Cancel
+              {t("usersCancelBtn")}
             </Button>
             <Button
               variant="destructive"
               onClick={() => void confirmDeleteRole()}
               disabled={pending !== null}
             >
-              {pending === `role:${deleteRoleTarget?.name}` ? "Deleting…" : "Delete role"}
+              {pending === `role:${deleteRoleTarget?.name}` ? t("usersDeleting") : t("usersDeleteRoleBtn")}
             </Button>
           </DialogFooter>
         </DialogContent>

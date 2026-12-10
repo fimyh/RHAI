@@ -39,6 +39,7 @@ import {
   TimelineItem,
   Timeline,
 } from "@/components/ui/timeline";
+import { useLanguage } from "@/lib/i18n";
 
 function display(value: string | null | undefined) {
   return value?.trim() ? value : "—";
@@ -63,6 +64,7 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
 }
 
 export function CandidateDetails({ documentId }: { documentId: string }) {
+  const { t } = useLanguage();
   const [profile, setProfile] = React.useState<CandidateProfile | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -154,7 +156,7 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold">{profile?.full_name ?? "Candidate details"}</h1>
+            <h1 className="text-2xl font-semibold">{profile?.full_name ?? t("detailsTitle")}</h1>
             {profile ? (
               <>
                 {completeness ? (
@@ -163,7 +165,7 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
                     className={completenessBadgeClass(completeness)}
                     title={completenessSummary(completeness)}
                   >
-                    {completeness.complete}/{completeness.total} info
+                    {completeness.complete}/{completeness.total} {t("detailsInfoLabel")}
                   </Badge>
                 ) : null}
                 {assessment?.score != null ? (
@@ -176,7 +178,7 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
                   {display(profile.rh_judgment)}
                 </Badge>
                 {profile.rh_rating == null ? (
-                  <Badge variant="outline">No rating</Badge>
+                  <Badge variant="outline">{t("noRating") || "No rating"}</Badge>
                 ) : (
                   <Badge className={scoreBadgeClass(profile.rh_rating)}>
                     {profile.rh_rating} / 10
@@ -186,7 +188,7 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
             ) : null}
           </div>
           <p className="text-muted-foreground text-sm">
-            Normalized view from candidate_profiles
+            {t("detailsNormalizedView")}
             {completeness ? ` · ${completenessSummary(completeness)}` : ""}
           </p>
         </div>
@@ -195,56 +197,54 @@ export function CandidateDetails({ documentId }: { documentId: string }) {
             {canEdit ? (
               <DialogTrigger render={<Button variant="outline" size="sm" />}>
                 <RefreshCwIcon />
-                Re-extract
+                {t("detailsReextractBtn")}
               </DialogTrigger>
             ) : null}
             <DialogContent className="sm:max-w-md">
               <DialogHeader>
-                <DialogTitle>Re-extract this CV?</DialogTitle>
+                <DialogTitle>{t("detailsReextractTitle")}</DialogTitle>
                 <DialogDescription>
-                  The worker re-reads the stored PDF and replaces the extracted fields (name, skills,
-                  experiences, education). Your notes, felt experience and rating are kept; edits
-                  made with the profile editor are lost.
+                  {t("detailsReextractDesc")}
                 </DialogDescription>
               </DialogHeader>
               <DialogFooter>
-                <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+                <DialogClose render={<Button variant="outline" />}>{t("usersCancelBtn")}</DialogClose>
                 <Button onClick={() => void reextract()} disabled={reBusy}>
-                  {reBusy ? "Queuing…" : "Re-extract"}
+                  {reBusy ? t("queuing") || "Queuing…" : t("detailsReextractBtn")}
                 </Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
           <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
             {canEdit ? (
-              <DialogTrigger render={<Button size="sm" />}>Felt experience &amp; RH judgment</DialogTrigger>
+              <DialogTrigger render={<Button size="sm" />}>{t("detailsFeedbackTitle")}</DialogTrigger>
             ) : null}
             <DialogContent className="sm:max-w-md">
               <DialogHeader>
-                <DialogTitle>Felt experience &amp; RH judgment</DialogTitle>
-                <DialogDescription>Record the felt experience and give your RH judgment.</DialogDescription>
+                <DialogTitle>{t("detailsFeedbackTitle")}</DialogTitle>
+                <DialogDescription>{t("detailsFeedbackDesc")}</DialogDescription>
               </DialogHeader>
               <div className="flex flex-col gap-2">
                 <label htmlFor="felt-experience" className="text-sm font-medium">
-                  Felt experience
+                  {t("detailsFeltExpLabel")}
                 </label>
                 <Textarea
                   id="felt-experience"
                   value={feltExperience}
                   onChange={(event) => setFeltExperience(event.target.value)}
-                  placeholder="Describe the RH's felt experience"
+                  placeholder={t("detailsFeltExpPlaceholder")}
                 />
                 <label htmlFor="rh-judgment" className="text-sm font-medium">
-                  RH judgment
+                  {t("detailsRhJudgmentLabel")}
                 </label>
                 <Textarea
                   id="rh-judgment"
                   value={rhJudgment}
                   onChange={(event) => setRhJudgment(event.target.value)}
-                  placeholder="Give your judgment as RH"
+                  placeholder={t("detailsRhJudgmentPlaceholder")}
                   maxLength={16}
                 />
-                <span className="text-muted-foreground text-xs">{rhJudgment.length} / 16</span>
+                <span className="text-muted-foreground text-xs">{t("detailsRhJudgmentCount", { current: rhJudgment.length })}</span>
                 <div className="flex flex-col gap-2 pt-1">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="rh-rating" className="text-sm font-medium">

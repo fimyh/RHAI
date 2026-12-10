@@ -11,11 +11,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useLanguage } from "@/lib/i18n";
 import { type AuditEntry, listAuditLogs } from "@/lib/audit";
 
 export function AuditView() {
   const router = useRouter();
   const session = useSession();
+  const { t } = useLanguage();
   const canView = (session?.permissions ?? []).includes("manage_users");
   const [entries, setEntries] = React.useState<AuditEntry[]>([]);
   const [username, setUsername] = React.useState("");
@@ -47,7 +49,7 @@ export function AuditView() {
 
   if (!session || !canView) {
     return (
-      <div className="px-6 pt-4 text-sm text-muted-foreground">Admins only. Redirecting.</div>
+      <div className="px-6 pt-4 text-sm text-muted-foreground">{t("auditAdminsOnly")}</div>
     );
   }
 
@@ -55,16 +57,15 @@ export function AuditView() {
     <div className="flex w-full flex-col gap-6 px-6 pt-4 pb-10">
       <Card className="border-transparent bg-transparent shadow-none ring-0">
         <CardHeader>
-          <CardTitle>Audit log</CardTitle>
+          <CardTitle>{t("auditTitle")}</CardTitle>
           <CardDescription>
-            Every action taken by a signed-in user, newest first. Session checks and status polls
-            are not recorded.
+            {t("auditDesc")}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {error ? (
             <Alert variant="destructive">
-              <AlertTitle>Could not load the audit log</AlertTitle>
+              <AlertTitle>{t("error")}</AlertTitle>
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
@@ -78,25 +79,25 @@ export function AuditView() {
           >
             <Input
               className="max-w-sm"
-              placeholder="Filter by username"
+              placeholder={t("auditFilterPlaceholder")}
               value={username}
               onChange={(event) => setUsername(event.target.value)}
             />
             <Button type="submit" variant="outline" size="sm" disabled={loading}>
-              Filter
+              {t("auditFilterBtn")}
             </Button>
             <Button
               type="button"
               variant="ghost"
-              size="sm"
+              size="icon"
               disabled={loading}
               onClick={() => {
                 setUsername("");
                 void load("");
               }}
+              aria-label={t("auditRefreshBtn")}
             >
-              <RefreshCwIcon data-icon="inline-start" />
-              Refresh
+              <RefreshCwIcon />
             </Button>
           </form>
 
@@ -104,12 +105,12 @@ export function AuditView() {
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[20%]">When</TableHead>
-                  <TableHead className="w-[16%]">User</TableHead>
-                  <TableHead className="w-[10%]">Role</TableHead>
-                  <TableHead className="w-[34%]">Action</TableHead>
-                  <TableHead className="w-[10%]">Status</TableHead>
-                  <TableHead className="w-[10%]">IP</TableHead>
+                  <TableHead className="w-[20%]">{t("auditTableWhen")}</TableHead>
+                  <TableHead className="w-[16%]">{t("auditTableUser")}</TableHead>
+                  <TableHead className="w-[10%]">{t("auditTableRole")}</TableHead>
+                  <TableHead className="w-[34%]">{t("auditTableAction")}</TableHead>
+                  <TableHead className="w-[10%]">{t("auditTableStatus")}</TableHead>
+                  <TableHead className="w-[10%]">{t("auditTableIp")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -126,7 +127,7 @@ export function AuditView() {
                 ) : entries.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
-                      No actions logged.
+                      {t("auditNoActions")}
                     </TableCell>
                   </TableRow>
                 ) : (

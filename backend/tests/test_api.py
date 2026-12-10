@@ -452,19 +452,25 @@ async def test_chat_refuses_without_an_llm(client, monkeypatch):
 async def test_chat_returns_a_reply_and_editable_filters(client, monkeypatch):
     monkeypatch.setattr(config, "LLM_ENABLED", True)
 
-    async def fake(messages, filters):
+    async def fake_chat_search(messages, filters):
         assert messages[-1] == {"role": "user", "content": "ISTQB in Morocco"}
         return "Searching Morocco.", {"country": "Morocco", "skills": ["ISTQB"]}
 
-    monkeypatch.setattr(candidates, "chat_search", fake)
+    async def fake_summarize(candidates, query, filters):
+        return "Found 0 candidates."
+
+    monkeypatch.setattr(candidates, "chat_search", fake_chat_search)
+    monkeypatch.setattr(candidates, "summarize_results", fake_summarize)
     response = await client.post(
         "/candidates/chat", json={"messages": [{"role": "user", "content": "ISTQB in Morocco"}]}
     )
     assert response.status_code == 200
-    assert response.json() == {
-        "reply": "Searching Morocco.",
-        "filters": {"country": "Morocco", "skills": ["ISTQB"]},
-    }
+    data = response.json()
+    assert data["reply"] == "Searching Morocco."
+    assert data["filters"] == {"country": "Morocco", "skills": ["ISTQB"]}
+    assert "candidates" in data
+    assert "summary" in data
+    assert "total" in data
 
 
 async def test_chat_needs_ai_search(guest_client, monkeypatch):

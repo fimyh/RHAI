@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 import { Geist } from "next/font/google";
 import { AppShell } from "@/components/app-shell";
+import { LanguageProvider } from "@/lib/i18n";
 import { Toaster } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -14,7 +15,7 @@ export const metadata: Metadata = {
   description: "Upload a CV PDF and follow its conversion status.",
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+function RootLayoutContent({ children }: { children: ReactNode }) {
   return (
     <html
       lang="en"
@@ -30,10 +31,16 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       </head>
       <body className="min-h-screen antialiased">
         <TooltipProvider>
-          <AppShell>{children}</AppShell>
+          <LanguageProvider>
+            <AppShell>{children}</AppShell>
+          </LanguageProvider>
         </TooltipProvider>
         <Toaster />
       </body>
     </html>
   );
+}
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return <RootLayoutContent>{children}</RootLayoutContent>;
 }

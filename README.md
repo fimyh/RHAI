@@ -321,6 +321,13 @@ Dates come from git history; newest first.
   corpus with `scripts.clean_all` (everything except `users`/`roles`) and re-uploading, the same PDF
   produced a full candidate (city, 7 skills, 3947 tokens). No code change in this bullet — the gap
   was budget/runtime config, verified live.
+- Status: `uv run pytest -q` → **156 passed**, `npm test` → 9 passed, `npx tsc --noEmit` clean.
+  Everything from 2026-12-08/09 (OCR fallback + extra, icon columns, Queue and real-steps queue,
+  table icons, batch `done`-demotion fix) is still **uncommitted** — `backend/app/ocr.py` and
+  `backend/tests/test_ocr.py` are untracked and must be added; leave `.vscode/` out. Still open:
+  image uploads (Pillow → one-page PDF), OCR accuracy on dense two-column real scans, and pinning a
+  reproducible `LLM_MODEL` again once the OpenRouter account is funded (`openrouter/free` changes
+  per run and has a daily cap).
 
 ### 2026-12-08
 

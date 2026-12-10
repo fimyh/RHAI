@@ -46,49 +46,55 @@ import {
   SidebarMenuSubItem,
   SidebarRail,
 } from "@/components/ui/sidebar";
+import { useLanguage } from "@/lib/i18n";
 
 type NavItem = {
-  title: string;
+  titleKey: string;
   href: string;
   icon: LucideIcon;
   requires?: Permission;
-  children?: { title: string; href: string; icon?: LucideIcon; requires?: Permission }[];
+  children?: { titleKey: string; href: string; icon?: LucideIcon; requires?: Permission }[];
 };
 
-const NAV: NavItem[] = [
-  { title: "Dashboard", href: "/dashboard", icon: LayoutDashboardIcon },
-  {
-    title: "Candidates",
-    href: "/candidates",
-    icon: UsersIcon,
-    children: [
-      { title: "Filters", href: "/candidates/filters", icon: SlidersHorizontalIcon },
-      { title: "Favorites", href: "/candidates/favorites", icon: StarIcon },
-      { title: "Archived", href: "/candidates/archived", icon: ArchiveIcon, requires: "view_archived" },
-    ],
-  },
-  {
-    title: "Documents",
-    href: "/documents",
-    icon: FileTextIcon,
-    children: [{ title: "Upload", href: "/", icon: UploadIcon, requires: "upload" }],
-  },
-  { title: "Workflow", href: "/workflow", icon: WorkflowIcon, requires: "view_workflow" },
-  { title: "AI Search", href: "/ai-chat", icon: BotIcon, requires: "ai_search" },
-  { title: "Users", href: "/users", icon: UserCogIcon, requires: "manage_users" },
-  { title: "Audit log", href: "/audit", icon: ScrollTextIcon, requires: "manage_users" },
-];
+function getNav(t: (key: string) => string): NavItem[] {
+  return [
+    { titleKey: "dashboard", href: "/dashboard", icon: LayoutDashboardIcon },
+    {
+      titleKey: "candidates",
+      href: "/candidates",
+      icon: UsersIcon,
+      children: [
+        { titleKey: "candidatesFilters", href: "/candidates/filters", icon: SlidersHorizontalIcon },
+        { titleKey: "candidatesFavorites", href: "/candidates/favorites", icon: StarIcon },
+        { titleKey: "candidatesArchived", href: "/candidates/archived", icon: ArchiveIcon, requires: "view_archived" },
+      ],
+    },
+    {
+      titleKey: "documents",
+      href: "/documents",
+      icon: FileTextIcon,
+      children: [{ titleKey: "upload", href: "/", icon: UploadIcon, requires: "upload" }],
+    },
+    { titleKey: "workflow", href: "/workflow", icon: WorkflowIcon, requires: "view_workflow" },
+    { titleKey: "aiSearch", href: "/ai-chat", icon: BotIcon, requires: "ai_search" },
+    { titleKey: "users", href: "/users", icon: UserCogIcon, requires: "manage_users" },
+    { titleKey: "auditLog", href: "/audit", icon: ScrollTextIcon, requires: "manage_users" },
+  ];
+}
 
 export function AppSidebar({ session }: { session: Session }) {
   const pathname = usePathname();
   const router = useRouter();
   const permissions = session.permissions ?? [];
+  const { t } = useLanguage();
 
   async function signOut() {
     await fetch("/api/auth/logout", { method: "POST" });
     router.replace("/login");
     router.refresh();
   }
+
+  const nav = getNav(t);
 
   return (
     <Sidebar collapsible="icon">
@@ -102,23 +108,23 @@ export function AppSidebar({ session }: { session: Session }) {
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel>Workspace</SidebarGroupLabel>
+          <SidebarGroupLabel>{t("workspace") || "Workspace"}</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {NAV.filter(({ requires }) => !requires || permissions.includes(requires)).map(
-                ({ title, href, icon: Icon, children }) => {
+              {nav.filter(({ requires }) => !requires || permissions.includes(requires)).map(
+                ({ titleKey, href, icon: Icon, children }) => {
                   const visibleChildren = children?.filter(
                     ({ requires }) => !requires || permissions.includes(requires),
                   );
                   return (
-                    <SidebarMenuItem key={title}>
+                    <SidebarMenuItem key={titleKey}>
                       <SidebarMenuButton
                         render={<Link href={href} />}
                         isActive={pathname === href || pathname.startsWith(`${href}/`)}
-                        tooltip={title}
+                        tooltip={t(titleKey)}
                       >
                         <Icon />
-                        <span className="group-data-[collapsible=icon]:hidden">{title}</span>
+                        <span className="group-data-[collapsible=icon]:hidden">{t(titleKey)}</span>
                       </SidebarMenuButton>
                       {visibleChildren?.length ? (
                         <SidebarMenuSub>
@@ -131,7 +137,7 @@ export function AppSidebar({ session }: { session: Session }) {
                                 {child.icon ? (
                                   <child.icon className="size-3.5" aria-hidden="true" />
                                 ) : null}
-                                <span>{child.title}</span>
+                                <span>{t(child.titleKey)}</span>
                               </SidebarMenuSubButton>
                             </SidebarMenuSubItem>
                           ))}
@@ -182,11 +188,11 @@ export function AppSidebar({ session }: { session: Session }) {
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => router.push("/settings")}>
                     <SettingsIcon />
-                    Settings
+                    {t("settings")}
                   </DropdownMenuItem>
                   <DropdownMenuItem variant="destructive" onClick={() => void signOut()}>
                     <LogOutIcon />
-                    Sign out
+                    {t("signOut")}
                   </DropdownMenuItem>
                 </DropdownMenuGroup>
               </DropdownMenuContent>
